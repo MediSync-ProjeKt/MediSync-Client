@@ -4,11 +4,11 @@ import 'package:http/http.dart' as http;
 import '../models/report_model.dart';
 
 class ApiService {
-  // Override at build/run time with: --dart-define=API_URL=https://your-service.onrender.com
-  // Defaults to http://127.0.0.1:8000 for local web/desktop (use http://10.0.2.2:8000 for Android emulator)
+  // Override at build/run time with: --dart-define=API_URL=http://127.0.0.1:8000
+  // Defaults to the live Render backend URL.
   static String baseUrl = const String.fromEnvironment(
     'API_URL',
-    defaultValue: 'http://127.0.0.1:8000',
+    defaultValue: 'https://medisync-server.onrender.com',
   );
 
   // Active simulated session
@@ -438,6 +438,87 @@ class ApiService {
       }
     } catch (e) {
       // Fallback
+    }
+    return null;
+  }
+
+  // ------------------ Knowledge Base, Profile & Health ------------------
+
+  static Future<Map<String, dynamic>?> getKnowledgeBase() async {
+    try {
+      final res = await http.get(Uri.parse("$baseUrl/api/knowledge-base"));
+      if (res.statusCode == 200) {
+        return json.decode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      // Fallback
+    }
+    return null;
+  }
+
+  static Future<User?> updateProfile({
+    required String uid,
+    String? name,
+    String? phone,
+    String? specialty,
+  }) async {
+    try {
+      final res = await http.put(
+        Uri.parse("$baseUrl/api/auth/profile"),
+        headers: {"Content-Type": "application/json"},
+        body: json.encode({
+          "uid": uid,
+          "name": name,
+          "phone": phone,
+          "specialty": specialty,
+        }),
+      );
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body);
+        if (data['success'] == true && data['user'] != null) {
+          currentUser = User.fromJson(data['user']);
+          return currentUser;
+        }
+      }
+    } catch (e) {
+      // Fallback
+    }
+    return null;
+  }
+
+  static Future<String?> changePassword({
+    required String uid,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    try {
+      final res = await http.post(
+        Uri.parse("$baseUrl/api/auth/change-password"),
+        headers: {"Content-Type": "application/json"},
+        body: json.encode({
+          "uid": uid,
+          "current_password": currentPassword,
+          "new_password": newPassword,
+        }),
+      );
+      if (res.statusCode == 200) {
+        return null; // null means success
+      }
+      final err = json.decode(res.body);
+      return err['detail']?.toString() ?? "Password update failed";
+    } catch (e) {
+      return "Unable to reach server";
+    }
+  }
+
+  static Future<Map<String, dynamic>?> checkHealth() async {
+    try {
+      final res = await http.get(Uri.parse("$baseUrl/health")).timeout(const Duration(seconds: 12));
+      if (res.statusCode == 200) {
+        return json.decode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      // Offline or cold start
     }
     return null;
   }

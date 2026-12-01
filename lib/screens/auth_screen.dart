@@ -16,15 +16,22 @@ class AuthScreen extends StatefulWidget {
 
 class _AuthScreenState extends State<AuthScreen> {
   bool _isDoctorLogin = false; // Default is Patient Login
+  bool _isRegisterMode = false;
   bool _isLoading = false;
   String? _errorMessage;
 
+  final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _specialtyCtrl = TextEditingController(text: "General Medicine");
   final _emailCtrl = TextEditingController(text: "patient@medisync.health");
   final _passwordCtrl = TextEditingController(text: "patient123");
   bool _obscurePassword = true;
 
   @override
   void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _specialtyCtrl.dispose();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
     super.dispose();
@@ -34,34 +41,64 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _isDoctorLogin = toDoctor;
       _errorMessage = null;
-      if (toDoctor) {
-        _emailCtrl.text = "doctor@medisync.health";
-        _passwordCtrl.text = "doctor123";
-      } else {
-        _emailCtrl.text = "patient@medisync.health";
-        _passwordCtrl.text = "patient123";
+      if (!_isRegisterMode) {
+        if (toDoctor) {
+          _emailCtrl.text = "doctor@medisync.health";
+          _passwordCtrl.text = "doctor123";
+        } else {
+          _emailCtrl.text = "patient@medisync.health";
+          _passwordCtrl.text = "patient123";
+        }
       }
     });
   }
 
-  Future<void> _handleLogin() async {
+  Future<void> _handleAuth() async {
+    final email = _emailCtrl.text.trim();
+    final password = _passwordCtrl.text.trim();
+    final role = _isDoctorLogin ? "doctor" : "patient";
+
+    if (_isRegisterMode) {
+      if (_nameCtrl.text.trim().isEmpty || email.isEmpty || password.length < 6) {
+        setState(() => _errorMessage = "Please enter your name, email, and a password (min 6 chars).");
+        return;
+      }
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+      final user = await ApiService.register(
+        email: email,
+        password: password,
+        name: _nameCtrl.text.trim(),
+        role: role,
+        phone: _phoneCtrl.text.trim().isNotEmpty ? _phoneCtrl.text.trim() : null,
+        specialty: _isDoctorLogin ? _specialtyCtrl.text.trim() : null,
+      );
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      if (user != null) {
+        widget.onLoginSuccess(user);
+      } else {
+        setState(() => _errorMessage = "Registration failed. Email may already exist or server is waking up.");
+      }
+      return;
+    }
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
-    final email = _emailCtrl.text.trim();
-    final password = _passwordCtrl.text.trim();
-    final role = _isDoctorLogin ? "doctor" : "patient";
-
     final user = await ApiService.login(email, password, role: role);
 
+    if (!mounted) return;
     setState(() => _isLoading = false);
 
     if (user != null) {
       widget.onLoginSuccess(user);
     } else {
-      // Offline fallback for testing
+      // Offline fallback for demo accounts only
       final fallbackUser = User(
         uid: _isDoctorLogin ? "usr_doctor_1" : "usr_patient_1",
         name: _isDoctorLogin ? "Dr. Sarah Jenkins" : "Sarah Connor",
@@ -172,6 +209,36 @@ class _AuthScreenState extends State<AuthScreen> {
                         const SizedBox(height: 16),
                       ],
 
+                      if (_isRegisterMode) ...[
+                        TextField(
+                          controller: _nameCtrl,
+                          decoration: InputDecoration(
+                            labelText: _isDoctorLogin ? "Physician Full Name" : "Full Name",
+                            prefixIcon: const Icon(Icons.badge_outlined, size: 18),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        TextField(
+                          controller: _phoneCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration: const InputDecoration(
+                            labelText: "Phone Number (optional)",
+                            prefixIcon: Icon(Icons.phone_outlined, size: 18),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        if (_isDoctorLogin) ...[
+                          TextField(
+                            controller: _specialtyCtrl,
+                            decoration: const InputDecoration(
+                              labelText: "Medical Specialty",
+                              prefixIcon: Icon(Icons.medical_services_outlined, size: 18),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                      ],
+
                       // Email Field
                       TextField(
                         controller: _emailCtrl,
@@ -202,9 +269,9 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
                       const SizedBox(height: 24),
 
-                      // Sign In Button
+                      // Sign In / Register Button
                       ElevatedButton(
-                        onPressed: _isLoading ? null : _handleLogin,
+                        onPressed: _isLoading ? null : _handleAuth,
                         child: _isLoading
                             ? const SizedBox(
                                 width: 20,
@@ -212,11 +279,36 @@ class _AuthScreenState extends State<AuthScreen> {
                                 child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
                               )
                             : Text(
-                                _isDoctorLogin ? "Sign In to Doctor Portal" : "Sign In to Patient Portal",
+                                _isRegisterMode
+                                    ? (_isDoctorLogin ? "Create Doctor Account" : "Create Patient Account")
+                                    : (_isDoctorLogin ? "Sign In to Doctor Portal" : "Sign In to Patient Portal"),
                                 style: const TextStyle(fontWeight: FontWeight.bold),
                               ),
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 10),
+                      Center(
+                        child: TextButton(
+                          onPressed: () {
+                            setState(() {
+                              _isRegisterMode = !_isRegisterMode;
+                              _errorMessage = null;
+                              if (_isRegisterMode) {
+                                _emailCtrl.clear();
+                                _passwordCtrl.clear();
+                              } else {
+                                _toggleRole(_isDoctorLogin);
+                              }
+                            });
+                          },
+                          child: Text(
+                            _isRegisterMode
+                                ? "Already have an account? Sign In"
+                                : "New to MediSync? Create an Account",
+                            style: AppTypography.caption.copyWith(color: AppColors.primary, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
 
                       // One-tap quick credentials helper
                       Container(

@@ -9,8 +9,14 @@ import '../shared/widgets/metric_tile.dart';
 class DoctorPortalScreen extends StatefulWidget {
   final MedicalReport? initialReport;
   final VoidCallback? onLogout;
+  final int initialTabIndex;
 
-  const DoctorPortalScreen({super.key, this.initialReport, this.onLogout});
+  const DoctorPortalScreen({
+    super.key,
+    this.initialReport,
+    this.onLogout,
+    this.initialTabIndex = 0,
+  });
 
   @override
   State<DoctorPortalScreen> createState() => _DoctorPortalScreenState();
@@ -42,12 +48,21 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 3, vsync: this, initialIndex: widget.initialTabIndex);
     if (widget.initialReport != null) {
       _patientReport = widget.initialReport;
       _tokenCtrl.text = widget.initialReport!.token;
     }
     _loadDoctorData();
+  }
+
+  @override
+  void didUpdateWidget(covariant DoctorPortalScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex &&
+        widget.initialTabIndex != _tabController.index) {
+      _tabController.animateTo(widget.initialTabIndex);
+    }
   }
 
   @override

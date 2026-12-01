@@ -30,8 +30,14 @@ class _ChatEntry {
 class PatientPortalScreen extends StatefulWidget {
   final Function(MedicalReport)? onReportLoaded;
   final VoidCallback? onLogout;
+  final int initialTabIndex;
 
-  const PatientPortalScreen({super.key, this.onReportLoaded, this.onLogout});
+  const PatientPortalScreen({
+    super.key,
+    this.onReportLoaded,
+    this.onLogout,
+    this.initialTabIndex = 0,
+  });
 
   @override
   State<PatientPortalScreen> createState() => _PatientPortalScreenState();
@@ -83,9 +89,18 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 4, vsync: this, initialIndex: widget.initialTabIndex);
     _vaultSearchCtrl.addListener(() => setState(() {}));
     _loadAllPatientData();
+  }
+
+  @override
+  void didUpdateWidget(covariant PatientPortalScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex &&
+        widget.initialTabIndex != _tabController.index) {
+      _tabController.animateTo(widget.initialTabIndex);
+    }
   }
 
   @override
