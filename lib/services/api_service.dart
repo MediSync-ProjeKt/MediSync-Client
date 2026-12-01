@@ -4,8 +4,12 @@ import 'package:http/http.dart' as http;
 import '../models/report_model.dart';
 
 class ApiService {
-  // Use http://10.0.2.2:8000 for Android emulator, http://127.0.0.1:8000 for web/desktop/linux
-  static String baseUrl = "http://127.0.0.1:8000";
+  // Override at build/run time with: --dart-define=API_URL=https://your-service.onrender.com
+  // Defaults to http://127.0.0.1:8000 for local web/desktop (use http://10.0.2.2:8000 for Android emulator)
+  static String baseUrl = const String.fromEnvironment(
+    'API_URL',
+    defaultValue: 'http://127.0.0.1:8000',
+  );
 
   // Active simulated session
   static User? currentUser;
