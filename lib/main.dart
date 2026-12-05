@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
@@ -9,6 +10,7 @@ import 'screens/knowledge_base_screen.dart';
 import 'screens/patient_portal_screen.dart';
 import 'screens/profile_screen.dart';
 import 'services/api_service.dart';
+import 'services/local_kv.dart';
 
 void main() {
   runApp(const MediSyncApp());
@@ -40,11 +42,58 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  static const String _sessionKey = 'medisync_auth_session';
   User? _currentUser;
+  bool _isRestoringSession = true;
   _AppSection _section = _AppSection.portal;
   int _portalTabIndex = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    _restoreSession();
+  }
+
+  Future<void> _restoreSession() async {
+    try {
+      final raw = await LocalKv.getString(_sessionKey);
+      if (raw != null && raw.isNotEmpty) {
+        final data = json.decode(raw) as Map<String, dynamic>;
+        final expiresStr = data['expires_at']?.toString();
+        final expiresAt = expiresStr != null ? DateTime.tryParse(expiresStr) : null;
+        if (expiresAt != null && DateTime.now().isBefore(expiresAt) && data['user'] != null) {
+          final restored = User.fromJson(Map<String, dynamic>.from(data['user'] as Map));
+          ApiService.currentUser = restored;
+          if (mounted) {
+            setState(() {
+              _currentUser = restored;
+              _isRestoringSession = false;
+            });
+          }
+          return;
+        } else {
+          await LocalKv.setString(_sessionKey, '');
+        }
+      }
+    } catch (_) {
+      // Ignore corrupt session
+    }
+    if (mounted) {
+      setState(() => _isRestoringSession = false);
+    }
+  }
+
+  Future<void> _persistSession(User user) async {
+    final expiresAt = DateTime.now().add(const Duration(days: 3)).toIso8601String();
+    await LocalKv.setString(
+      _sessionKey,
+      json.encode({'user': user.toJson(), 'expires_at': expiresAt}),
+    );
+  }
+
   void _onLoginSuccess(User user) {
+    ApiService.currentUser = user;
+    _persistSession(user);
     setState(() {
       _currentUser = user;
       _section = _AppSection.portal;
@@ -53,10 +102,13 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _onUserUpdated(User user) {
+    ApiService.currentUser = user;
+    _persistSession(user);
     setState(() => _currentUser = user);
   }
 
   void _onLogout() {
+    LocalKv.setString(_sessionKey, '');
     setState(() {
       _currentUser = null;
       _section = _AppSection.portal;
@@ -67,6 +119,13 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    if (_isRestoringSession) {
+      return const Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+      );
+    }
+
     if (_currentUser == null) {
       return AuthScreen(onLoginSuccess: _onLoginSuccess);
     }

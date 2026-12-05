@@ -6,7 +6,7 @@ class LocalKv {
 
   static Future<File?> _fileFor(String key) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getApplicationDocumentsDirectory().timeout(const Duration(seconds: 2));
       final vaultDir = Directory('${dir.path}/medisync_vault');
       if (!await vaultDir.exists()) {
         await vaultDir.create(recursive: true);

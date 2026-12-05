@@ -74,7 +74,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
   String? _selectedDoctorId;
   final _docSearchCtrl = TextEditingController();
   String _selectedSpecialtyFilter = 'All';
-  final _patientNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Sarah Connor");
+  final _patientNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Patient");
   final _phoneCtrl = TextEditingController(
     text: (ApiService.currentUser?.phone.isNotEmpty ?? false) ? ApiService.currentUser!.phone : "+1 (555) 019-2834",
   );

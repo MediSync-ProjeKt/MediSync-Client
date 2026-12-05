@@ -9,7 +9,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
 
     await tester.pumpWidget(const MediSyncApp());
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
     // Auth screen should be shown first (not logged in)
     expect(find.text('MediSync'), findsWidgets);

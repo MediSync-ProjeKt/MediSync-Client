@@ -36,6 +36,20 @@ class User {
       specialty: json['specialty'],
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'uid': uid,
+      'name': name,
+      'email': email,
+      'role': role,
+      'phone': phone,
+      'mrn': mrn,
+      'doctor_id': doctorId,
+      'hospital_id': hospitalId,
+      'specialty': specialty,
+    };
+  }
 }
 
 class ReportParameter {

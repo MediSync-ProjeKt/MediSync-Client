@@ -16,24 +16,34 @@ class ApiService {
 
   // ------------------ Layer 0: Authentication ------------------
 
-  static Future<User?> login(String email, String password, {String? role}) async {
+  static Future<Map<String, dynamic>> loginWithResult(String email, String password, {String? role}) async {
     try {
-      final res = await http.post(
-        Uri.parse("$baseUrl/api/auth/login"),
-        headers: {"Content-Type": "application/json"},
-        body: json.encode({"email": email, "password": password, "role": role}),
-      );
+      final res = await http
+          .post(
+            Uri.parse("$baseUrl/api/auth/login"),
+            headers: {"Content-Type": "application/json"},
+            body: json.encode({"email": email, "password": password, "role": role}),
+          )
+          .timeout(const Duration(seconds: 35));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         if (data['success'] == true && data['user'] != null) {
           currentUser = User.fromJson(data['user']);
-          return currentUser;
+          return {"user": currentUser, "error": null};
         }
       }
+      if (res.statusCode == 401) {
+        return {"user": null, "error": "Invalid email or password for this portal."};
+      }
+      return {"user": null, "error": "Authentication failed (HTTP ${res.statusCode})."};
     } catch (e) {
-      // Offline fallback for seamless demo
+      return {"user": null, "error": "Cannot reach MediSync server. If hosted on Render free tier, it may be waking up — please retry in a few seconds."};
     }
-    return null;
+  }
+
+  static Future<User?> login(String email, String password, {String? role}) async {
+    final res = await loginWithResult(email, password, role: role);
+    return res['user'] as User?;
   }
 
   static Future<User?> register({

@@ -23,8 +23,8 @@ class _AuthScreenState extends State<AuthScreen> {
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _specialtyCtrl = TextEditingController(text: "General Medicine");
-  final _emailCtrl = TextEditingController(text: "patient@medisync.health");
-  final _passwordCtrl = TextEditingController(text: "patient123");
+  final _emailCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
 
   @override
@@ -41,15 +41,8 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _isDoctorLogin = toDoctor;
       _errorMessage = null;
-      if (!_isRegisterMode) {
-        if (toDoctor) {
-          _emailCtrl.text = "doctor@medisync.health";
-          _passwordCtrl.text = "doctor123";
-        } else {
-          _emailCtrl.text = "patient@medisync.health";
-          _passwordCtrl.text = "patient123";
-        }
-      }
+      _emailCtrl.clear();
+      _passwordCtrl.clear();
     });
   }
 
@@ -58,8 +51,13 @@ class _AuthScreenState extends State<AuthScreen> {
     final password = _passwordCtrl.text.trim();
     final role = _isDoctorLogin ? "doctor" : "patient";
 
+    if (email.isEmpty || password.isEmpty) {
+      setState(() => _errorMessage = "Please enter both email and password.");
+      return;
+    }
+
     if (_isRegisterMode) {
-      if (_nameCtrl.text.trim().isEmpty || email.isEmpty || password.length < 6) {
+      if (_nameCtrl.text.trim().isEmpty || password.length < 6) {
         setState(() => _errorMessage = "Please enter your name, email, and a password (min 6 chars).");
         return;
       }
@@ -90,26 +88,18 @@ class _AuthScreenState extends State<AuthScreen> {
       _errorMessage = null;
     });
 
-    final user = await ApiService.login(email, password, role: role);
+    final result = await ApiService.loginWithResult(email, password, role: role);
 
     if (!mounted) return;
     setState(() => _isLoading = false);
 
+    final user = result['user'] as User?;
     if (user != null) {
       widget.onLoginSuccess(user);
     } else {
-      // Offline fallback for demo accounts only
-      final fallbackUser = User(
-        uid: _isDoctorLogin ? "usr_doctor_1" : "usr_patient_1",
-        name: _isDoctorLogin ? "Dr. Sarah Jenkins" : "Sarah Connor",
-        email: email,
-        role: role,
-        doctorId: _isDoctorLogin ? "doc_1" : null,
-        mrn: _isDoctorLogin ? null : "MRN-78219",
-        specialty: _isDoctorLogin ? "Cardiology" : null,
-      );
-      ApiService.currentUser = fallbackUser;
-      widget.onLoginSuccess(fallbackUser);
+      setState(() {
+        _errorMessage = result['error']?.toString() ?? "Invalid email or password.";
+      });
     }
   }
 
