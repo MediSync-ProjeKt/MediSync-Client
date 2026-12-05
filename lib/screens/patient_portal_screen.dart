@@ -1,15 +1,14 @@
+import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import '../models/report_model.dart';
 import '../services/api_service.dart';
+import '../services/local_report_processor.dart';
 import '../shared/widgets/app_card.dart';
-import '../shared/widgets/clinical_disclaimer.dart';
 import '../shared/widgets/health_trend_chart.dart';
-import '../shared/widgets/metric_tile.dart';
+import 'report_detail_screen.dart';
 
 class _ChatEntry {
   final String role;
@@ -43,14 +42,14 @@ class PatientPortalScreen extends StatefulWidget {
   State<PatientPortalScreen> createState() => _PatientPortalScreenState();
 }
 
-class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+class _PatientPortalScreenState extends State<PatientPortalScreen> {
+  int _currentIndex = 0;
   List<MedicalReport> _vaultReports = [];
   MedicalReport? _selectedReport;
   bool _isLoadingReports = false;
   bool _isAnalyzing = false;
 
-  // Vault Organization & Upload
+  // Vault Organization & On-Device Upload
   String _selectedFilterCategory = 'All';
   String _selectedUploadCategory = 'Laboratory Pathology';
   final _vaultSearchCtrl = TextEditingController();
@@ -62,19 +61,26 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     'Prescription & Discharge',
   ];
 
-  // Doctors & Appointments
+  // Doctors, Layman Search & Real-Time Slots
   List<Doctor> _doctors = [];
   List<Pairing> _pairings = [];
   List<Appointment> _appointments = [];
   String? _selectedDoctorId;
+  final _docSearchCtrl = TextEditingController();
+  String _selectedSpecialtyFilter = 'All';
   final _patientNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Sarah Connor");
   final _phoneCtrl = TextEditingController(
     text: (ApiService.currentUser?.phone.isNotEmpty ?? false) ? ApiService.currentUser!.phone : "+1 (555) 019-2834",
   );
   final _reasonCtrl = TextEditingController(text: "Cardiovascular and metabolic review");
   final _tokenCtrl = TextEditingController();
-  final String _selectedDate = "2026-11-28";
-  final String _selectedTime = "10:30 AM";
+  late String _selectedDate;
+  String? _selectedTime;
+  List<Map<String, dynamic>> _doctorSlots = [];
+  bool _slotsAvailable = true;
+  String? _slotsReason;
+  bool _isLoadingSlots = false;
+  Timer? _slotPollTimer;
 
   // Hospital Layer 3
   List<HospitalPairing> _hospitalPairings = [];
@@ -86,27 +92,49 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   bool _isChatLoading = false;
   bool _isVoiceProcessing = false;
 
+  static const Map<String, List<String>> _laymanSpecialtyKeywords = {
+    'cardio': ['heart', 'chest', 'chest pain', 'bp', 'blood pressure', 'palpitations', 'cholesterol', 'ecg', 'cardiac'],
+    'endo': ['sugar', 'diabetes', 'insulin', 'thyroid', 'hormone', 'weight', 'fatigue', 'tsh', 'hba1c'],
+    'pulmo': ['breathing', 'breath', 'cough', 'asthma', 'lungs', 'wheezing', 'shortness of breath'],
+    'internal': ['fever', 'cold', 'flu', 'headache', 'weakness', 'checkup', 'general', 'infection', 'pain'],
+    'derma': ['skin', 'rash', 'itching', 'acne', 'allergy', 'hair'],
+    'gastro': ['stomach', 'digestion', 'acidity', 'liver', 'nausea', 'abdomen'],
+    'nephro': ['kidney', 'urine', 'creatinine', 'swelling'],
+  };
+
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this, initialIndex: widget.initialTabIndex);
+    _currentIndex = widget.initialTabIndex;
+    final now = DateTime.now();
+    _selectedDate = "${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
     _vaultSearchCtrl.addListener(() => setState(() {}));
+    _docSearchCtrl.addListener(() => setState(() {}));
     _loadAllPatientData();
+    _slotPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (_currentIndex == 2 && _selectedDoctorId != null && mounted) {
+        _loadDoctorSlots(_selectedDoctorId!, _selectedDate, silent: true);
+        _refreshDoctorsList();
+      }
+    });
   }
 
   @override
   void didUpdateWidget(covariant PatientPortalScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialTabIndex != oldWidget.initialTabIndex &&
-        widget.initialTabIndex != _tabController.index) {
-      _tabController.animateTo(widget.initialTabIndex);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex) {
+      setState(() => _currentIndex = widget.initialTabIndex);
+      if (widget.initialTabIndex == 2) {
+        _refreshDoctorsList();
+      }
     }
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
+    _slotPollTimer?.cancel();
     _vaultSearchCtrl.dispose();
+    _docSearchCtrl.dispose();
     _patientNameCtrl.dispose();
     _phoneCtrl.dispose();
     _reasonCtrl.dispose();
@@ -115,21 +143,35 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     super.dispose();
   }
 
+  Future<void> _refreshDoctorsList() async {
+    final docs = await ApiService.getDoctors();
+    if (!mounted) return;
+    setState(() {
+      _doctors = docs;
+      if (docs.isNotEmpty && (_selectedDoctorId == null || !docs.any((d) => d.id == _selectedDoctorId))) {
+        _selectedDoctorId = docs.first.id;
+      }
+    });
+  }
+
   Future<void> _loadAllPatientData() async {
     setState(() => _isLoadingReports = true);
     final patient = _patientNameCtrl.text.trim();
 
-    final reports = await ApiService.getReports(patientName: patient);
+    final serverReports = await ApiService.getReports(patientName: patient);
     final docs = await ApiService.getDoctors();
     final pairs = await ApiService.getPairings(patientName: patient);
     final appts = await ApiService.getAppointments(patientName: patient);
     final hosps = await ApiService.getHospitals();
     final hospPairs = await ApiService.getHospitalPairings(patientName: patient);
 
+    if (!mounted) return;
     setState(() {
-      _vaultReports = reports;
-      if (reports.isNotEmpty && _selectedReport == null) {
-        _selectedReport = reports.first;
+      // Preserve any on-device reports already in memory alongside synced records
+      final onDevice = _vaultReports.where((r) => r.isOnDeviceOnly).toList();
+      _vaultReports = [...onDevice, ...serverReports.where((sr) => !onDevice.any((od) => od.id == sr.id))];
+      if (_vaultReports.isNotEmpty && _selectedReport == null) {
+        _selectedReport = _vaultReports.first;
         _tokenCtrl.text = _selectedReport!.token;
         if (widget.onReportLoaded != null) widget.onReportLoaded!(_selectedReport!);
       }
@@ -154,12 +196,37 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       }
       _isLoadingReports = false;
     });
+
+    if (_selectedDoctorId != null) {
+      await _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
+    }
+  }
+
+  Future<void> _loadDoctorSlots(String docId, String date, {bool silent = false}) async {
+    if (!silent) setState(() => _isLoadingSlots = true);
+    final res = await ApiService.getDoctorSlots(docId, date);
+    if (!mounted) return;
+    setState(() {
+      _isLoadingSlots = false;
+      if (res != null) {
+        _slotsAvailable = res['available'] == true;
+        _slotsReason = res['reason']?.toString();
+        _doctorSlots = (res['slots'] as List<dynamic>? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        if (_selectedTime == null ||
+            !_doctorSlots.any((s) => s['time'] == _selectedTime && s['available'] == true)) {
+          final firstAvail = _doctorSlots.where((s) => s['available'] == true).toList();
+          _selectedTime = firstAvail.isNotEmpty ? firstAvail.first['time']?.toString() : null;
+        }
+      }
+    });
   }
 
   Future<void> _uploadMedicalReport() async {
     try {
       final picked = await FilePicker.pickFiles(
-        dialogTitle: 'Select Medical Report (PDF, Image, or Text)',
+        dialogTitle: 'Select Medical Report (Processed On-Device)',
         type: FileType.custom,
         allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg', 'txt'],
       );
@@ -169,44 +236,36 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       setState(() => _isAnalyzing = true);
       final bytes = await file.xFile.readAsBytes();
 
-      final report = await ApiService.uploadReportBytes(
-        bytes,
-        file.name,
-        _patientNameCtrl.text.trim(),
+      // 100% On-Device Processing — raw file is NEVER uploaded to any server or cloud
+      final report = LocalReportProcessor.processFileOnDevice(
+        bytes: bytes,
+        filename: file.name,
+        patientName: _patientNameCtrl.text.trim(),
         reportType: _selectedUploadCategory,
       );
 
-      setState(() => _isAnalyzing = false);
+      if (!mounted) return;
+      setState(() {
+        _isAnalyzing = false;
+        _selectedReport = report;
+        _tokenCtrl.text = report.token;
+        _vaultReports.insert(0, report);
+      });
+      if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
 
-      if (report != null) {
-        setState(() {
-          _selectedReport = report;
-          _tokenCtrl.text = report.token;
-          _vaultReports.insert(0, report);
-        });
-        if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text("Uploaded & analyzed '${file.name}' into $_selectedUploadCategory"),
-            backgroundColor: AppColors.primary,
-          ),
-        );
-      } else {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Could not upload report. Ensure the MediSync backend is running."),
-            backgroundColor: AppColors.critical,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text("Processed '${file.name}' locally on-device (no cloud upload)"),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+      _openReportDetail(report);
     } catch (e) {
-      setState(() => _isAnalyzing = false);
+      if (mounted) setState(() => _isAnalyzing = false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text("File selection failed: $e"),
+          content: Text("Could not read file locally: $e"),
           backgroundColor: AppColors.critical,
         ),
       );
@@ -215,44 +274,63 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
 
   Future<void> _generateSampleReport(String sampleType) async {
     setState(() => _isAnalyzing = true);
-    final report = await ApiService.loadSampleReport(
-      sampleType,
+    final report = LocalReportProcessor.generateSampleOnDevice(
+      sampleType: sampleType,
       patientName: _patientNameCtrl.text.trim(),
     );
 
-    setState(() => _isAnalyzing = false);
+    setState(() {
+      _isAnalyzing = false;
+      _selectedReport = report;
+      _tokenCtrl.text = report.token;
+      _vaultReports.insert(0, report);
+    });
+    if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text("Loaded ${sampleType.toUpperCase()} panel on-device"),
+        backgroundColor: AppColors.primary,
+      ),
+    );
+    _openReportDetail(report);
+  }
 
-    if (report != null) {
-      setState(() {
-        _selectedReport = report;
-        _tokenCtrl.text = report.token;
-        _vaultReports.insert(0, report);
-      });
-      if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text("Ingested ${sampleType.toUpperCase()} test into Centralized Vault"),
-          backgroundColor: AppColors.primary,
+  void _openReportDetail(MedicalReport report) {
+    setState(() {
+      _selectedReport = report;
+      _tokenCtrl.text = report.token;
+    });
+    if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ReportDetailScreen(
+          report: report,
+          onArchive: () => _deleteReport(report.id),
+          onAskAi: (question) {
+            setState(() => _currentIndex = 1);
+            _sendChatMessage(question);
+          },
         ),
-      );
-    }
+      ),
+    );
   }
 
   Future<void> _deleteReport(String id) async {
-    final success = await ApiService.deleteReport(id);
-    if (success) {
-      setState(() {
-        _vaultReports.removeWhere((r) => r.id == id);
-        if (_selectedReport?.id == id) {
-          _selectedReport = _vaultReports.isNotEmpty ? _vaultReports.first : null;
-        }
-      });
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Report archived from vault.")),
-      );
+    final target = _vaultReports.where((r) => r.id == id).toList();
+    if (target.isNotEmpty && !target.first.isOnDeviceOnly) {
+      await ApiService.deleteReport(id);
     }
+    if (!mounted) return;
+    setState(() {
+      _vaultReports.removeWhere((r) => r.id == id);
+      if (_selectedReport?.id == id) {
+        _selectedReport = _vaultReports.isNotEmpty ? _vaultReports.first : null;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text("Document removed from vault.")),
+    );
   }
 
   Future<void> _pairWithDoctor(Doctor doc) async {
@@ -263,41 +341,53 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     );
     if (pair != null) {
       final pairs = await ApiService.getPairings(patientName: _patientNameCtrl.text.trim());
+      if (!mounted) return;
       setState(() {
         _pairings = pairs;
         _selectedDoctorId = doc.id;
       });
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text("Paired with ${doc.name}"),
-          backgroundColor: AppColors.primary,
-        ),
+        SnackBar(content: Text("Paired with ${doc.name}"), backgroundColor: AppColors.primary),
       );
     }
   }
 
   Future<void> _bookAppointment() async {
-    if (_selectedDoctorId == null) return;
-    final success = await ApiService.bookAppointment(
+    if (_selectedDoctorId == null || _selectedTime == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Please select an available time slot first"), backgroundColor: AppColors.warning),
+      );
+      return;
+    }
+
+    final result = await ApiService.bookAppointment(
       patientName: _patientNameCtrl.text.trim(),
       patientPhone: _phoneCtrl.text.trim(),
       doctorId: _selectedDoctorId!,
       date: _selectedDate,
-      time: _selectedTime,
+      time: _selectedTime!,
       reason: _reasonCtrl.text.trim(),
       hospitalId: _pairedHospital?.id,
       reportToken: _tokenCtrl.text.trim().isNotEmpty ? _tokenCtrl.text.trim() : null,
     );
 
-    if (success) {
-      if (!mounted) return;
+    if (!mounted) return;
+    if (result['success'] == true) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Consultation confirmed with attending physician"), backgroundColor: AppColors.primary),
+        const SnackBar(content: Text("Appointment confirmed! Slot reserved."), backgroundColor: AppColors.primary),
       );
       final appts = await ApiService.getAppointments(patientName: _patientNameCtrl.text.trim());
+      if (!mounted) return;
       setState(() => _appointments = appts);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result['detail']?.toString() ?? "Slot is no longer available"),
+          backgroundColor: AppColors.critical,
+        ),
+      );
     }
+    await _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
   }
 
   Future<void> _sendChatMessage(String text) async {
@@ -310,16 +400,26 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       _isChatLoading = true;
     });
 
+    // If grounding in an on-device report, append parameter context text only (never raw file)
+    String queryForRag = userMsg;
+    if (_selectedReport != null && _selectedReport!.isOnDeviceOnly && _selectedReport!.parameters.isNotEmpty) {
+      final summaryContext = _selectedReport!.parameters
+          .map((p) => "${p.name}: ${p.value} (${p.status}, ref ${p.referenceRange})")
+          .join("; ");
+      queryForRag = "$userMsg\\n[On-Device Report Context: $summaryContext]";
+    }
+
     final historyPayload = _chatHistory
         .map((e) => {"role": e.role, "content": e.content})
         .toList();
 
     final res = await ApiService.sendChatMessage(
-      message: userMsg,
-      reportId: _selectedReport?.id,
+      message: queryForRag,
+      reportId: (_selectedReport != null && !_selectedReport!.isOnDeviceOnly) ? _selectedReport!.id : null,
       history: historyPayload,
     );
 
+    if (!mounted) return;
     setState(() {
       _isChatLoading = false;
       final reply = res?['reply'] ?? res?['response'] ?? "I could not analyze your inquiry at this moment.";
@@ -345,7 +445,11 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       _isVoiceProcessing = true;
       _chatHistory.add(_ChatEntry(role: "user", content: query));
     });
-    final res = await ApiService.askVoiceQuery(query, reportId: _selectedReport?.id);
+    final res = await ApiService.askVoiceQuery(
+      query,
+      reportId: (_selectedReport != null && !_selectedReport!.isOnDeviceOnly) ? _selectedReport!.id : null,
+    );
+    if (!mounted) return;
     if (res != null && (res['reply'] != null || res['spoken_summary'] != null)) {
       final reply = (res['reply'] ?? res['spoken_summary']).toString();
       setState(() {
@@ -358,45 +462,138 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       });
     } else {
       setState(() => _isVoiceProcessing = false);
-      // Fallback to RAG chat if voice endpoint is unavailable
       _chatHistory.removeLast();
       await _sendChatMessage(query);
     }
   }
 
+  void _showUploadSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.shield_outlined, color: AppColors.primary, size: 20),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text("Add Medical Document (On-Device)", style: AppTypography.h3),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                "Documents are analyzed and stored 100% locally on your device — never uploaded to any server or cloud.",
+                style: AppTypography.bodySmall,
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                initialValue: _selectedUploadCategory,
+                decoration: const InputDecoration(
+                  labelText: "Document Category",
+                  prefixIcon: Icon(Icons.folder_outlined, size: 18),
+                ),
+                items: _reportCategories
+                    .map((cat) => DropdownMenuItem(value: cat, child: Text(cat, style: AppTypography.body)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() => _selectedUploadCategory = v);
+                    setModalState(() {});
+                  }
+                },
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _uploadMedicalReport();
+                },
+                icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+                label: const Text("Select PDF, Image, or Text File"),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 8),
+              const Text("Quick Sample Panels (Processed Locally)", style: AppTypography.caption),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _sampleChip("cbc", "CBC", Icons.water_drop_outlined, closeModalCtx: ctx),
+                  _sampleChip("lipid", "Lipid", Icons.favorite_border_rounded, closeModalCtx: ctx),
+                  _sampleChip("metabolic", "Metabolic", Icons.science_outlined, closeModalCtx: ctx),
+                  _sampleChip("thyroid", "Thyroid", Icons.biotech_outlined, closeModalCtx: ctx),
+                  _sampleChip("liver", "Liver", Icons.medical_services_outlined, closeModalCtx: ctx),
+                  _sampleChip("kidney", "Kidney", Icons.healing_outlined, closeModalCtx: ctx),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        // Serene, minimal tab navigation
-        Container(
-          color: AppColors.surface,
-          child: TabBar(
-            controller: _tabController,
-            labelColor: AppColors.primary,
-            unselectedLabelColor: AppColors.textSecondary,
-            indicatorColor: AppColors.primary,
-            indicatorWeight: 2.5,
-            tabs: const [
-              Tab(icon: Icon(Icons.folder_shared_outlined, size: 18), text: "Central Vault"),
-              Tab(icon: Icon(Icons.psychology_outlined, size: 18), text: "AI Assistant"),
-              Tab(icon: Icon(Icons.event_available_outlined, size: 18), text: "Doctors & Visits"),
-              Tab(icon: Icon(Icons.apartment_outlined, size: 18), text: "Hospital Client"),
-            ],
-          ),
-        ),
-        Expanded(
-          child: TabBarView(
-            controller: _tabController,
-            children: [
-              _buildVaultTab(),
-              _buildAiAssistantTab(),
-              _buildDoctorsAndVisitsTab(),
-              _buildHospitalClientTab(),
-            ],
-          ),
-        ),
-      ],
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      floatingActionButton: _currentIndex == 0
+          ? FloatingActionButton.extended(
+              onPressed: _isAnalyzing ? null : _showUploadSheet,
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add_rounded, size: 26),
+              label: const Text("Upload", style: TextStyle(fontWeight: FontWeight.bold)),
+            )
+          : null,
+      body: IndexedStack(
+        index: _currentIndex,
+        children: [
+          _buildVaultTab(),
+          _buildAiAssistantTab(),
+          _buildDoctorsAndVisitsTab(),
+          _buildHospitalClientTab(),
+        ],
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _currentIndex,
+        onTap: (i) {
+          setState(() => _currentIndex = i);
+          if (i == 2) {
+            _refreshDoctorsList();
+            if (_selectedDoctorId != null) {
+              _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
+            }
+          }
+        },
+        selectedItemColor: AppColors.primary,
+        unselectedItemColor: AppColors.textSecondary,
+        backgroundColor: AppColors.surface,
+        type: BottomNavigationBarType.fixed,
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.folder_shared_outlined), label: "Vault"),
+          BottomNavigationBarItem(icon: Icon(Icons.psychology_outlined), label: "AI Assistant"),
+          BottomNavigationBarItem(icon: Icon(Icons.event_available_outlined), label: "Doctors"),
+          BottomNavigationBarItem(icon: Icon(Icons.apartment_outlined), label: "Hospital"),
+        ],
+      ),
     );
   }
 
@@ -428,7 +625,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     final mrn = ApiService.currentUser?.mrn ?? "MRN-78219";
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 92),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -452,10 +649,10 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text("Personal Medical Records Vault", style: AppTypography.h3),
+                      const Text("Personal Medical Vault", style: AppTypography.h3),
                       const SizedBox(height: 2),
                       Text(
-                        "${_patientNameCtrl.text} • $mrn • Centralized Storage",
+                        "${_patientNameCtrl.text} • $mrn • On-Device Private",
                         style: AppTypography.bodySmall,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -472,86 +669,9 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                     border: Border.all(color: AppColors.border, width: 1),
                   ),
                   child: Text(
-                    "${_vaultReports.length} Records",
+                    "${_vaultReports.length} Docs",
                     style: AppTypography.badge.copyWith(color: AppColors.primaryDark),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Upload Medical Report Card (PDF / Image / Text) + Quick Clinical Panels
-          AppCard(
-            variant: CardVariant.standard,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.upload_file_rounded, color: AppColors.primary, size: 22),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text("Upload & Organize Medical Report", style: AppTypography.h3),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSecondary,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Text(
-                        "PDF • PNG • JPG",
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  "Upload laboratory reports, prescriptions, or imaging summaries. AI extracts biomarkers, checks reference ranges, and organizes them into your vault.",
-                  style: AppTypography.bodySmall,
-                ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  initialValue: _selectedUploadCategory,
-                  decoration: const InputDecoration(
-                    labelText: "Report Category",
-                    prefixIcon: Icon(Icons.folder_outlined, size: 18),
-                  ),
-                  items: _reportCategories
-                      .map((cat) => DropdownMenuItem(value: cat, child: Text(cat, style: AppTypography.body)))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setState(() => _selectedUploadCategory = v);
-                  },
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _isAnalyzing ? null : _uploadMedicalReport,
-                    icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                    label: const Text("Choose Medical Report & Analyze"),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Divider(),
-                const SizedBox(height: 10),
-                const Text("Or Ingest Verified Sample Diagnostic Panel", style: AppTypography.caption),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _sampleChip("cbc", "CBC Hematology", Icons.water_drop_outlined),
-                    _sampleChip("lipid", "Lipid & Cardio", Icons.favorite_border_rounded),
-                    _sampleChip("metabolic", "Metabolic Glucose", Icons.science_outlined),
-                    _sampleChip("thyroid", "Thyroid Profile", Icons.biotech_outlined),
-                    _sampleChip("liver", "Hepatic Function", Icons.medical_services_outlined),
-                    _sampleChip("kidney", "Renal Function", Icons.healing_outlined),
-                  ],
                 ),
               ],
             ),
@@ -566,30 +686,55 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                   children: [
                     CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2.5),
                     SizedBox(height: 12),
-                    Text("AI extracting laboratory parameters & organizing into vault...", style: AppTypography.bodySmall),
+                    Text("Processing medical document locally on-device...", style: AppTypography.bodySmall),
                   ],
                 ),
               ),
             ),
 
-          // Organized Centralized Document Repository (Search + Category Filter + Grouped List)
+          // Available Documents Section (with big obvious + button)
           AppCard(
             variant: CardVariant.standard,
             padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text("Organized Medical Records", style: AppTypography.h3),
-                const SizedBox(height: 4),
-                const Text(
-                  "Filter by category, search biomarkers or filenames, and select any report to inspect its structured breakdown.",
-                  style: AppTypography.bodySmall,
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text("Available Documents", style: AppTypography.h3),
+                          SizedBox(height: 2),
+                          Text("Tap any document to open summary, biomarkers & preview", style: AppTypography.bodySmall),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Tooltip(
+                      message: "Upload Medical Report",
+                      child: Material(
+                        color: AppColors.primary,
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: _isAnalyzing ? null : _showUploadSheet,
+                          child: const SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: Icon(Icons.add_rounded, color: Colors.white, size: 30),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 14),
                 TextField(
                   controller: _vaultSearchCtrl,
                   decoration: InputDecoration(
-                    hintText: "Search by title, biomarker (e.g. Hemoglobin), or token...",
+                    hintText: "Search documents, biomarkers, or tokens...",
                     prefixIcon: const Icon(Icons.search_rounded, size: 18),
                     suffixIcon: _vaultSearchCtrl.text.isNotEmpty
                         ? IconButton(
@@ -614,20 +759,30 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                 if (_isLoadingReports)
                   const Center(child: CircularProgressIndicator(color: AppColors.primary))
                 else if (filteredReports.isEmpty)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceSubtle,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Text(
-                      _vaultReports.isEmpty
-                          ? "No clinical records currently in your vault. Upload a PDF/image report or load a sample panel above."
-                          : "No reports match the current search or category filter.",
-                      style: AppTypography.bodySmall,
-                      textAlign: TextAlign.center,
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: _showUploadSheet,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Column(
+                        children: [
+                          const Icon(Icons.add_circle_outline_rounded, size: 36, color: AppColors.primary),
+                          const SizedBox(height: 8),
+                          Text(
+                            _vaultReports.isEmpty
+                                ? "No documents yet. Tap + to add a medical report (processed 100% on-device)."
+                                : "No documents match your filter.",
+                            style: AppTypography.bodySmall,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 else
@@ -636,14 +791,6 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
             ),
           ),
           const SizedBox(height: 16),
-
-          // Active Selected Report Organized Breakdown
-          if (_selectedReport != null) ...[
-            const ClinicalDisclaimerBanner(),
-            const SizedBox(height: 16),
-            _buildSelectedReportDetail(_selectedReport!),
-            const SizedBox(height: 16),
-          ],
 
           // Longitudinal Health Trend Visualizer
           AppCard(
@@ -677,7 +824,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                   unit: "g/dL",
                   minReference: 12.0,
                   maxReference: 15.5,
-                  referenceRangeLabel: "12.0 – 15.5 g/dL",
+                  referenceRangeLabel: "12.0 - 15.5 g/dL",
                   points: [
                     HealthDataPoint(date: "Oct 12", value: 13.2, displayValue: "13.2"),
                     HealthDataPoint(date: "Oct 28", value: 12.6, displayValue: "12.6"),
@@ -794,318 +941,38 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                   ),
                 ),
               ),
-              if (r.doctorNotes.isNotEmpty)
+              if (r.isOnDeviceOnly)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: AppColors.surfaceSecondary,
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: Text(
-                    "${r.doctorNotes.length} Dr. Note(s)",
-                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                  child: const Text(
+                    "On-Device",
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
                   ),
                 ),
             ],
           ),
         ),
-        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.textSecondary),
-        onTap: () {
-          setState(() {
-            _selectedReport = r;
-            _tokenCtrl.text = r.token;
-          });
-          if (widget.onReportLoaded != null) widget.onReportLoaded!(r);
-        },
+        trailing: const Icon(Icons.open_in_new_rounded, size: 16, color: AppColors.primary),
+        onTap: () => _openReportDetail(r),
       ),
     );
   }
 
-  Widget _buildSelectedReportDetail(MedicalReport report) {
-    final flaggedParams = report.parameters.where((p) => p.status.toLowerCase() != 'normal').toList();
-    final normalParams = report.parameters.where((p) => p.status.toLowerCase() == 'normal').toList();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Doctor QR Access Pass Card
-        AppCard(
-          variant: CardVariant.tonal,
-          padding: const EdgeInsets.all(18),
-          child: Row(
-            children: [
-              Container(
-                color: Colors.white,
-                padding: const EdgeInsets.all(6),
-                child: QrImageView(
-                  data: "http://127.0.0.1:8000/?portal=doctor&token=${report.token}",
-                  version: QrVersions.auto,
-                  size: 92.0,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text("Attending Physician QR Pass", style: AppTypography.h3),
-                    const SizedBox(height: 3),
-                    const Text(
-                      "Show this QR code or token to your doctor for instant chart access.",
-                      style: AppTypography.bodySmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: AppColors.border),
-                          ),
-                          child: Text(
-                            "PASS: ${report.token}",
-                            style: AppTypography.caption.copyWith(
-                              fontFamily: 'monospace',
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primaryDark,
-                            ),
-                          ),
-                        ),
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          ),
-                          icon: const Icon(Icons.copy_rounded, size: 14),
-                          label: const Text("Copy Token", style: TextStyle(fontSize: 12)),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: report.token));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text("Copied token ${report.token}")),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // Structured Report Breakdown
-        AppCard(
-          variant: CardVariant.standard,
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceSecondary,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            report.reportType,
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(report.reportTitle, style: AppTypography.h2),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.archive_outlined, size: 20, color: AppColors.textSecondary),
-                    tooltip: "Archive report",
-                    onPressed: () => _deleteReport(report.id),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                "${report.source} • ${report.filename} • Recorded ${report.createdAt.split('T').first}",
-                style: AppTypography.caption,
-              ),
-              const SizedBox(height: 12),
-              Text(report.summaryOverview, style: AppTypography.body),
-              const SizedBox(height: 14),
-
-              // Biomarker Summary Strip
-              Row(
-                children: [
-                  _summaryStatPill("Total Indicators", "${report.parameters.length}", AppColors.surfaceSubtle, AppColors.textPrimary),
-                  const SizedBox(width: 8),
-                  _summaryStatPill(
-                    "Flagged",
-                    "${flaggedParams.length}",
-                    flaggedParams.isNotEmpty ? AppColors.warningLight : AppColors.surfaceSubtle,
-                    flaggedParams.isNotEmpty ? AppColors.warning : AppColors.textSecondary,
-                  ),
-                  const SizedBox(width: 8),
-                  _summaryStatPill("Normal", "${normalParams.length}", AppColors.successLight, AppColors.success),
-                ],
-              ),
-              const Divider(height: 28),
-
-              if (flaggedParams.isNotEmpty) ...[
-                Text(
-                  "Flagged / Out-of-Range Indicators (${flaggedParams.length})",
-                  style: AppTypography.sectionHeader.copyWith(color: AppColors.warning),
-                ),
-                const SizedBox(height: 10),
-                ...flaggedParams.map((p) => MetricTile(parameter: p)),
-                const SizedBox(height: 12),
-              ],
-
-              if (normalParams.isNotEmpty) ...[
-                Text(
-                  "Within Reference Range (${normalParams.length})",
-                  style: AppTypography.sectionHeader,
-                ),
-                const SizedBox(height: 10),
-                ...normalParams.map((p) => MetricTile(parameter: p)),
-              ],
-
-              if (report.generalObservations.isNotEmpty) ...[
-                const Divider(height: 28),
-                const Text("General Clinical Observations", style: AppTypography.sectionHeader),
-                const SizedBox(height: 8),
-                ...report.generalObservations.map((obs) => Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text("• ", style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary)),
-                          Expanded(child: Text(obs, style: AppTypography.bodySmall)),
-                        ],
-                      ),
-                    )),
-              ],
-
-              if (report.questionsForDoctor.isNotEmpty) ...[
-                const Divider(height: 28),
-                const Text("Suggested Questions for Your Doctor", style: AppTypography.sectionHeader),
-                const SizedBox(height: 8),
-                ...report.questionsForDoctor.map((q) => Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(child: Text(q, style: AppTypography.bodySmall)),
-                          TextButton(
-                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                            onPressed: () {
-                              _tabController.animateTo(1);
-                              _sendChatMessage(q);
-                            },
-                            child: const Text("Ask AI", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                          ),
-                        ],
-                      ),
-                    )),
-              ],
-
-              if (report.doctorNotes.isNotEmpty) ...[
-                const Divider(height: 28),
-                const Text("Attending Physician Notes & Prescriptions", style: AppTypography.sectionHeader),
-                const SizedBox(height: 10),
-                ...report.doctorNotes.map((n) => Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSecondary.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(n.doctorName, style: AppTypography.bodyMedium.copyWith(color: AppColors.primaryDark)),
-                              Text(n.createdAt.split('T').first, style: AppTypography.caption),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(n.notes, style: AppTypography.bodySmall),
-                          if (n.prescription.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: AppColors.border),
-                              ),
-                              child: Text(
-                                "Rx: ${n.prescription}",
-                                style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    )),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _summaryStatPill(String label, String value, Color bg, Color fg) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.border),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: AppTypography.caption.copyWith(fontSize: 10), maxLines: 1, overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 2),
-            Text(value, style: AppTypography.h3.copyWith(color: fg)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _sampleChip(String type, String label, IconData icon) {
+  Widget _sampleChip(String type, String label, IconData icon, {BuildContext? closeModalCtx}) {
     return ActionChip(
       avatar: Icon(icon, size: 15, color: AppColors.primaryDark),
       label: Text(label),
       backgroundColor: AppColors.surfaceSubtle,
       side: const BorderSide(color: AppColors.border, width: 1),
       labelStyle: AppTypography.caption.copyWith(color: AppColors.textPrimary, fontWeight: FontWeight.w600),
-      onPressed: () => _generateSampleReport(type),
+      onPressed: () {
+        if (closeModalCtx != null) Navigator.pop(closeModalCtx);
+        _generateSampleReport(type);
+      },
     );
   }
 
@@ -1167,7 +1034,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                         const Text("Personal Medical AI Assistant", style: AppTypography.h2),
                         const SizedBox(height: 4),
                         const Text(
-                          "RAG-grounded explanations for your uploaded lab reports, reference ranges, and specialist guidance.",
+                          "RAG-grounded explanations for your lab reports, reference ranges, and specialist guidance.",
                           style: AppTypography.bodySmall,
                           textAlign: TextAlign.center,
                         ),
@@ -1280,8 +1147,9 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                                       final recId = m.recommendedDoctor!['id']?.toString();
                                       if (recId != null && _doctors.any((d) => d.id == recId)) {
                                         setState(() => _selectedDoctorId = recId);
+                                        _loadDoctorSlots(recId, _selectedDate);
                                       }
-                                      _tabController.animateTo(2);
+                                      setState(() => _currentIndex = 2);
                                     },
                                     child: const Text("Book Visit", style: TextStyle(fontWeight: FontWeight.bold)),
                                   ),
@@ -1374,88 +1242,207 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     );
   }
 
-  // ------------------ Tab 3: Doctors & Visits (Layer 2) ------------------
+  // ------------------ Tab 3: Doctors & Visits (Layman Search, Filters & Real-Time Slots) ------------------
+
+  List<Doctor> get _filteredDoctors {
+    final q = _docSearchCtrl.text.trim().toLowerCase();
+    final now = DateTime.now();
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final todayDay = weekdays[now.weekday - 1];
+    final todayDate = "${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+
+    return _doctors.where((doc) {
+      if (_selectedSpecialtyFilter == 'Available Today') {
+        final isTodayAvail = doc.availableDays.contains(todayDay) && !doc.offDates.contains(todayDate);
+        if (!isTodayAvail) return false;
+      } else if (_selectedSpecialtyFilter != 'All') {
+        if (doc.specialty != _selectedSpecialtyFilter) return false;
+      }
+
+      if (q.isEmpty) return true;
+      if (doc.name.toLowerCase().contains(q) ||
+          doc.specialty.toLowerCase().contains(q) ||
+          doc.hospital.toLowerCase().contains(q)) {
+        return true;
+      }
+
+      // Layman language matching
+      final specLower = doc.specialty.toLowerCase();
+      for (final entry in _laymanSpecialtyKeywords.entries) {
+        if (specLower.contains(entry.key)) {
+          if (entry.value.any((kw) => q.contains(kw) || kw.contains(q))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }).toList();
+  }
+
+  Future<void> _pickAppointmentDate() async {
+    final now = DateTime.now();
+    final initial = DateTime.tryParse(_selectedDate) ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isBefore(now) ? now : initial,
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 90)),
+    );
+    if (picked != null && mounted) {
+      final formatted = "${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}";
+      setState(() => _selectedDate = formatted);
+      if (_selectedDoctorId != null) {
+        await _loadDoctorSlots(_selectedDoctorId!, formatted);
+      }
+    }
+  }
 
   Widget _buildDoctorsAndVisitsTab() {
+    final filteredDocs = _filteredDoctors;
+    final specialties = <String>{'All', 'Available Today', ..._doctors.map((d) => d.specialty)}.toList();
+
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Paired Physicians Section
+          // Search & Filter Doctors
           AppCard(
             variant: CardVariant.standard,
             padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(Icons.handshake_outlined, color: AppColors.primary, size: 20),
-                    SizedBox(width: 8),
-                    Text("Paired Clinical Specialists", style: AppTypography.h3),
+                    const Icon(Icons.search_rounded, color: AppColors.primary, size: 20),
+                    const SizedBox(width: 8),
+                    const Expanded(child: Text("Find a Specialist", style: AppTypography.h3)),
+                    IconButton(
+                      icon: const Icon(Icons.refresh_rounded, size: 18, color: AppColors.primary),
+                      tooltip: "Refresh doctors",
+                      onPressed: _refreshDoctorsList,
+                    ),
                   ],
                 ),
                 const SizedBox(height: 4),
-                const Text("Physicians with access to your Centralized Medical Vault:", style: AppTypography.bodySmall),
+                const Text(
+                  "Search by doctor name, specialization, or symptoms (e.g. heart, sugar, thyroid, breathing, skin):",
+                  style: AppTypography.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _docSearchCtrl,
+                  decoration: InputDecoration(
+                    hintText: "Try 'chest pain', 'sugar', 'Cardiology', or doctor name...",
+                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                    suffixIcon: _docSearchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () => _docSearchCtrl.clear(),
+                          )
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: specialties.map((spec) {
+                      final sel = _selectedSpecialtyFilter == spec;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: FilterChip(
+                          label: Text(spec),
+                          selected: sel,
+                          onSelected: (_) => setState(() => _selectedSpecialtyFilter = spec),
+                          selectedColor: AppColors.surfaceSecondary,
+                          backgroundColor: AppColors.surfaceSubtle,
+                          checkmarkColor: AppColors.primaryDark,
+                          side: BorderSide(color: sel ? AppColors.primary : AppColors.border),
+                          labelStyle: AppTypography.caption.copyWith(
+                            color: sel ? AppColors.primaryDark : AppColors.textSecondary,
+                            fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
                 const SizedBox(height: 14),
-                ..._doctors.map((doc) {
-                  final isPaired = _pairings.any((p) => p.doctorId == doc.id);
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isPaired ? AppColors.surfaceSecondary.withValues(alpha: 0.3) : AppColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: isPaired ? AppColors.primary : AppColors.border, width: 1),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceSecondary,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Icon(Icons.medical_services_outlined, color: AppColors.primaryDark, size: 20),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(doc.name, style: AppTypography.bodyMedium),
-                              Text("${doc.specialty} • ${doc.qualification}", style: AppTypography.bodySmall),
-                              Text(doc.hospital, style: AppTypography.caption.copyWith(fontSize: 10)),
-                            ],
-                          ),
-                        ),
-                        if (isPaired)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
-                            child: const Text("Paired ✓", style: TextStyle(color: AppColors.primaryDark, fontSize: 11, fontWeight: FontWeight.bold)),
-                          )
-                        else
-                          OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                if (filteredDocs.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text("No doctors match your search or filter.", style: AppTypography.bodySmall),
+                  )
+                else
+                  ...filteredDocs.map((doc) {
+                    final isPaired = _pairings.any((p) => p.doctorId == doc.id);
+                    final isSelected = _selectedDoctorId == doc.id;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isSelected ? AppColors.surfaceSecondary.withValues(alpha: 0.35) : AppColors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: isSelected ? AppColors.primary : AppColors.border, width: isSelected ? 1.5 : 1),
+                      ),
+                      child: InkWell(
+                        onTap: () {
+                          setState(() => _selectedDoctorId = doc.id);
+                          _loadDoctorSlots(doc.id, _selectedDate);
+                        },
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceSecondary,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(Icons.medical_services_outlined, color: AppColors.primaryDark, size: 20),
                             ),
-                            onPressed: () => _pairWithDoctor(doc),
-                            child: const Text("Pair"),
-                          )
-                      ],
-                    ),
-                  );
-                }),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(doc.name, style: AppTypography.bodyMedium),
+                                  Text("${doc.specialty} • ${doc.qualification}", style: AppTypography.bodySmall),
+                                  Text(
+                                    "${doc.availableDays.join(', ')} • ${doc.availableTime}",
+                                    style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.primaryDark),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (isPaired)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
+                                child: const Text("Paired", style: TextStyle(color: AppColors.primaryDark, fontSize: 11, fontWeight: FontWeight.bold)),
+                              )
+                            else
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                ),
+                                onPressed: () => _pairWithDoctor(doc),
+                                child: const Text("Pair"),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
               ],
             ),
           ),
           const SizedBox(height: 16),
 
-          // Booking Form
+          // Real-Time Slot Booking Card
           AppCard(
             variant: CardVariant.standard,
             padding: const EdgeInsets.all(20),
@@ -1466,19 +1453,88 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                   children: [
                     Icon(Icons.calendar_month_outlined, color: AppColors.primary, size: 20),
                     SizedBox(width: 8),
-                    Text("Schedule Clinical Consultation", style: AppTypography.h3),
+                    Text("Book Appointment (Live Slots)", style: AppTypography.h3),
                   ],
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue: _selectedDoctorId,
-                  decoration: const InputDecoration(labelText: "Attending Physician"),
+                  initialValue: _doctors.any((d) => d.id == _selectedDoctorId) ? _selectedDoctorId : null,
+                  decoration: const InputDecoration(labelText: "Selected Physician"),
                   items: _doctors
                       .map((d) => DropdownMenuItem(value: d.id, child: Text("${d.name} (${d.specialty})")))
                       .toList(),
-                  onChanged: (val) => setState(() => _selectedDoctorId = val),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _selectedDoctorId = val);
+                      _loadDoctorSlots(val, _selectedDate);
+                    }
+                  },
                 ),
                 const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _pickAppointmentDate,
+                        icon: const Icon(Icons.date_range_rounded, size: 18),
+                        label: Text("Date: $_selectedDate"),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      icon: const Icon(Icons.sync_rounded, color: AppColors.primary),
+                      tooltip: "Refresh live slots",
+                      onPressed: _selectedDoctorId == null
+                          ? null
+                          : () => _loadDoctorSlots(_selectedDoctorId!, _selectedDate),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text("Available Time Slots", style: AppTypography.sectionHeader),
+                const SizedBox(height: 8),
+                if (_isLoadingSlots)
+                  const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(color: AppColors.primary)))
+                else if (!_slotsAvailable && _doctorSlots.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.warningLight,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.warningBorder),
+                    ),
+                    child: Text(
+                      _slotsReason ?? "Doctor is unavailable on $_selectedDate",
+                      style: AppTypography.bodySmall.copyWith(color: AppColors.warning, fontWeight: FontWeight.w600),
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _doctorSlots.map((slot) {
+                      final time = slot['time'].toString();
+                      final isAvail = slot['available'] == true;
+                      final isSel = _selectedTime == time && isAvail;
+                      return ChoiceChip(
+                        label: Text(isAvail ? time : "$time (Booked)"),
+                        selected: isSel,
+                        onSelected: isAvail ? (_) => setState(() => _selectedTime = time) : null,
+                        selectedColor: AppColors.primary,
+                        disabledColor: AppColors.surfaceSubtle,
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: !isAvail
+                              ? AppColors.textTertiary
+                              : (isSel ? Colors.white : AppColors.textPrimary),
+                          decoration: isAvail ? null : TextDecoration.lineThrough,
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                const SizedBox(height: 14),
                 TextField(
                   controller: _reasonCtrl,
                   decoration: const InputDecoration(labelText: "Consultation Reason / Clinical Symptoms"),
@@ -1490,7 +1546,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                 ),
                 const SizedBox(height: 16),
                 ElevatedButton(
-                  onPressed: _bookAppointment,
+                  onPressed: (_selectedTime != null && _selectedDoctorId != null) ? _bookAppointment : null,
                   child: const Center(child: Text("Confirm Consultation Appointment")),
                 ),
               ],
@@ -1521,13 +1577,16 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(a.doctorName, style: AppTypography.bodyMedium),
-                                Text("${a.doctorSpecialty} • ${a.date} at ${a.time}", style: AppTypography.bodySmall),
-                                if (a.reportToken != null) Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
-                              ],
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(a.doctorName, style: AppTypography.bodyMedium),
+                                  Text("${a.doctorSpecialty} • ${a.date} at ${a.time}", style: AppTypography.bodySmall),
+                                  if (a.reportToken != null)
+                                    Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
+                                ],
+                              ),
                             ),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

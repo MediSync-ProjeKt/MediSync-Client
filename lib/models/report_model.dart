@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 class User {
   final String uid;
   final String name;
@@ -106,6 +108,9 @@ class MedicalReport {
   final List<String> generalObservations;
   final List<String> questionsForDoctor;
   final List<DoctorNote> doctorNotes;
+  final Uint8List? localBytes;
+  final String? rawText;
+  final bool isOnDeviceOnly;
 
   MedicalReport({
     required this.id,
@@ -114,7 +119,7 @@ class MedicalReport {
     required this.filename,
     required this.createdAt,
     this.reportType = 'Laboratory Pathology',
-    this.source = 'Uploaded by Patient',
+    this.source = 'Processed On-Device',
     required this.reportTitle,
     required this.summaryOverview,
     required this.disclaimer,
@@ -122,6 +127,9 @@ class MedicalReport {
     required this.generalObservations,
     required this.questionsForDoctor,
     required this.doctorNotes,
+    this.localBytes,
+    this.rawText,
+    this.isOnDeviceOnly = false,
   });
 
   factory MedicalReport.fromJson(Map<String, dynamic> json) {
@@ -157,6 +165,8 @@ class MedicalReport {
       generalObservations: obsList,
       questionsForDoctor: qList,
       doctorNotes: notesList,
+      rawText: json['extracted_raw_text']?.toString(),
+      isOnDeviceOnly: json['is_on_device'] == true,
     );
   }
 }

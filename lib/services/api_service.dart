@@ -236,6 +236,20 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, dynamic>?> getDoctorSlots(String docId, String date) async {
+    try {
+      final res = await http.get(
+        Uri.parse("$baseUrl/api/doctors/$docId/slots?date=${Uri.encodeComponent(date)}"),
+      );
+      if (res.statusCode == 200) {
+        return json.decode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      // Fallback
+    }
+    return null;
+  }
+
   static Future<List<Pairing>> getPairings({String? doctorId, String? patientName}) async {
     try {
       String url = "$baseUrl/api/pairings";
@@ -278,7 +292,7 @@ class ApiService {
     return null;
   }
 
-  static Future<bool> bookAppointment({
+  static Future<Map<String, dynamic>> bookAppointment({
     required String patientName,
     required String patientPhone,
     required String doctorId,
@@ -303,9 +317,13 @@ class ApiService {
           "report_token": reportToken,
         }),
       );
-      return res.statusCode == 200;
+      if (res.statusCode == 200) {
+        return {"success": true};
+      }
+      final err = json.decode(res.body);
+      return {"success": false, "detail": err['detail']?.toString() ?? "Slot unavailable"};
     } catch (e) {
-      return false;
+      return {"success": false, "detail": "Unable to reach server"};
     }
   }
 

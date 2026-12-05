@@ -22,10 +22,10 @@ class DoctorPortalScreen extends StatefulWidget {
   State<DoctorPortalScreen> createState() => _DoctorPortalScreenState();
 }
 
-class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
+  int _currentIndex = 0;
   final _tokenCtrl = TextEditingController();
-  final _docNameCtrl = TextEditingController(text: "Dr. Sarah Jenkins");
+  late final TextEditingController _docNameCtrl;
   final _notesCtrl = TextEditingController();
   final _prescriptionCtrl = TextEditingController();
 
@@ -39,16 +39,19 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
   Doctor? _currentDoctor;
   List<String> _availableDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
   String _availableTime = "09:00 AM - 04:00 PM";
-  final List<String> _offDates = ["2026-11-29", "2026-12-05"];
+  final List<String> _offDates = [];
   final _newOffDateCtrl = TextEditingController();
   bool _isSavingSchedule = false;
 
   final List<String> _allWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
+  String get _activeDoctorId => ApiService.currentUser?.doctorId ?? "doc_1";
+
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this, initialIndex: widget.initialTabIndex);
+    _currentIndex = widget.initialTabIndex;
+    _docNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Dr. Sarah Jenkins");
     if (widget.initialReport != null) {
       _patientReport = widget.initialReport;
       _tokenCtrl.text = widget.initialReport!.token;
@@ -59,15 +62,13 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
   @override
   void didUpdateWidget(covariant DoctorPortalScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialTabIndex != oldWidget.initialTabIndex &&
-        widget.initialTabIndex != _tabController.index) {
-      _tabController.animateTo(widget.initialTabIndex);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex) {
+      setState(() => _currentIndex = widget.initialTabIndex);
     }
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
     _tokenCtrl.dispose();
     _docNameCtrl.dispose();
     _notesCtrl.dispose();
@@ -77,21 +78,25 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
   }
 
   Future<void> _loadDoctorData() async {
+    final docId = _activeDoctorId;
     final docs = await ApiService.getDoctors();
-    final appts = await ApiService.getAppointments(doctorId: "doc_1");
-    final pairs = await ApiService.getPairings(doctorId: "doc_1");
+    final appts = await ApiService.getAppointments(doctorId: docId);
+    final pairs = await ApiService.getPairings(doctorId: docId);
 
     Doctor? currentDoc;
     if (docs.isNotEmpty) {
-      currentDoc = docs.firstWhere((d) => d.id == "doc_1", orElse: () => docs.first);
+      currentDoc = docs.firstWhere((d) => d.id == docId, orElse: () => docs.first);
     }
 
+    if (!mounted) return;
     setState(() {
       _currentDoctor = currentDoc;
       if (currentDoc != null) {
         _availableDays = List.from(currentDoc.availableDays);
         _availableTime = currentDoc.availableTime;
-        _offDates.addAll(currentDoc.offDates.where((d) => !_offDates.contains(d)));
+        _offDates
+          ..clear()
+          ..addAll(currentDoc.offDates);
       }
       _doctorAppointments = appts;
       _pairedPatients = pairs;
@@ -155,7 +160,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
   Future<void> _saveSchedule() async {
     setState(() => _isSavingSchedule = true);
     final success = await ApiService.updateDoctorSchedule(
-      "doc_1",
+      _activeDoctorId,
       availableDays: _availableDays,
       availableTime: _availableTime,
       offDates: _offDates,
@@ -198,35 +203,32 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        // Tab Navigation
-        Container(
-          color: AppColors.surface,
-          child: TabBar(
-            controller: _tabController,
-            labelColor: AppColors.primary,
-            unselectedLabelColor: AppColors.textSecondary,
-            indicatorColor: AppColors.primary,
-            indicatorWeight: 2.5,
-            tabs: const [
-              Tab(icon: Icon(Icons.qr_code_scanner_outlined, size: 18), text: "Receive Medical Data"),
-              Tab(icon: Icon(Icons.event_note_outlined, size: 18), text: "Appointments Queue"),
-              Tab(icon: Icon(Icons.calendar_month_outlined, size: 18), text: "Manage Schedule"),
-            ],
-          ),
-        ),
-        Expanded(
-          child: TabBarView(
-            controller: _tabController,
-            children: [
-              _buildChartTab(),
-              _buildQueueTab(),
-              _buildScheduleTab(),
-            ],
-          ),
-        ),
-      ],
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      body: IndexedStack(
+        index: _currentIndex,
+        children: [
+          _buildChartTab(),
+          _buildQueueTab(),
+          _buildScheduleTab(),
+        ],
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _currentIndex,
+        onTap: (i) {
+          setState(() => _currentIndex = i);
+          if (i == 1 || i == 2) _loadDoctorData();
+        },
+        selectedItemColor: AppColors.primary,
+        unselectedItemColor: AppColors.textSecondary,
+        backgroundColor: AppColors.surface,
+        type: BottomNavigationBarType.fixed,
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.qr_code_scanner_outlined), label: "Receive Data"),
+          BottomNavigationBarItem(icon: Icon(Icons.event_note_outlined), label: "Appointments"),
+          BottomNavigationBarItem(icon: Icon(Icons.calendar_month_outlined), label: "Schedule"),
+        ],
+      ),
     );
   }
 
@@ -523,7 +525,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
                       ),
                       onPressed: () {
                         _tokenCtrl.text = a.reportToken!;
-                        _tabController.animateTo(0);
+                        setState(() => _currentIndex = 0);
                         _fetchReport();
                       },
                       icon: const Icon(Icons.document_scanner_outlined, size: 14),
