@@ -187,15 +187,59 @@ class LocalReportProcessor {
     return decoded;
   }
 
+  /// Automatically classifies a medical report into a clinical category.
+  static String classifyReport(String rawText, String filename, List<ReportParameter> params) {
+    final combined = '${filename.toLowerCase()} ${rawText.toLowerCase()}';
+    final paramNames = params.map((p) => p.name.toLowerCase()).join(' ');
+
+    if (combined.contains('ecg') ||
+        combined.contains('ekg') ||
+        combined.contains('echo') ||
+        combined.contains('lipid') ||
+        combined.contains('cardio') ||
+        paramNames.contains('cholesterol') ||
+        paramNames.contains('triglycerides')) {
+      return 'Cardiology & ECG';
+    }
+    if (combined.contains('thyroid') ||
+        combined.contains('diabetes') ||
+        combined.contains('metabolic') ||
+        combined.contains('glucose') ||
+        paramNames.contains('tsh') ||
+        paramNames.contains('hba1c') ||
+        paramNames.contains('glucose')) {
+      return 'Endocrine & Metabolic';
+    }
+    if (combined.contains('x-ray') ||
+        combined.contains('xray') ||
+        combined.contains('mri') ||
+        combined.contains('ct scan') ||
+        combined.contains('ultrasound') ||
+        combined.contains('radiology')) {
+      return 'Imaging & Radiology';
+    }
+    if (combined.contains('prescription') ||
+        combined.contains('rx') ||
+        combined.contains('discharge') ||
+        combined.contains('tablet') ||
+        combined.contains('mg daily')) {
+      return 'Prescription & Discharge';
+    }
+    return 'Laboratory Pathology';
+  }
+
   /// Processes a user-selected file 100% locally on-device.
   static MedicalReport processFileOnDevice({
     required Uint8List bytes,
     required String filename,
     required String patientName,
-    required String reportType,
+    String reportType = 'Auto-Detect',
   }) {
     final rawText = extractTextLocally(bytes, filename);
     final params = _extractParameters(rawText);
+    final classifiedType = (reportType == 'Auto-Detect' || reportType.isEmpty)
+        ? classifyReport(rawText, filename, params)
+        : reportType;
 
     final flagged = params.where((p) => p.status != 'Normal').toList();
     final now = DateTime.now().toIso8601String();
@@ -204,11 +248,12 @@ class LocalReportProcessor {
     final id = 'local_${DateTime.now().millisecondsSinceEpoch}';
 
     final summary = params.isEmpty
-        ? 'Document "$filename" was stored and indexed locally on your device. Open to view the original document and ask the AI assistant about any terms.'
-        : 'Processed "$filename" locally on-device: detected ${params.length} clinical indicator(s) (${flagged.length} flagged outside standard intervals, ${params.length - flagged.length} within reference range).';
+        ? 'Document "$filename" was classified as $classifiedType and stored locally on your device.'
+        : 'Processed "$filename" ($classifiedType) locally on-device: detected ${params.length} clinical indicator(s) (${flagged.length} flagged outside standard intervals, ${params.length - flagged.length} within reference range).';
 
     final observations = <String>[
       'Processed 100% on-device — raw file never left your device.',
+      'Classified as: $classifiedType.',
       if (flagged.isNotEmpty)
         '${flagged.length} indicator(s) (${flagged.map((e) => e.name).join(', ')}) fall outside standard reference intervals and merit discussion with your physician.'
       else if (params.isNotEmpty)
@@ -219,7 +264,7 @@ class LocalReportProcessor {
       if (flagged.isNotEmpty)
         'What could explain my ${flagged.first.name} value of ${flagged.first.value}?'
       else
-        'Can you review my $reportType report ($filename) at my next visit?',
+        'Can you review my $classifiedType report ($filename) at my next visit?',
       'Are any follow-up tests recommended based on these results?',
     ];
 
@@ -229,9 +274,9 @@ class LocalReportProcessor {
       patientName: patientName,
       filename: filename,
       createdAt: now,
-      reportType: reportType,
+      reportType: classifiedType,
       source: 'Processed On-Device (Private)',
-      reportTitle: _titleFromFilename(filename, reportType),
+      reportTitle: _titleFromFilename(filename, classifiedType),
       summaryOverview: summary,
       disclaimer: 'On-device educational summary only. Does not diagnose diseases. Consult a qualified physician.',
       parameters: params,
@@ -240,75 +285,6 @@ class LocalReportProcessor {
       doctorNotes: const [],
       localBytes: bytes,
       rawText: rawText,
-      isOnDeviceOnly: true,
-    );
-  }
-
-  /// Generates a sample clinical panel 100% locally on-device.
-  static MedicalReport generateSampleOnDevice({
-    required String sampleType,
-    required String patientName,
-  }) {
-    final sampleMap = <String, Map<String, String>>{
-      'cbc': {
-        'title': 'Complete Blood Count (CBC)',
-        'type': 'Laboratory Pathology',
-        'text': 'Hemoglobin: 11.4 g/dL\nWBC Count: 7.2 K/uL\nPlatelets: 245 K/uL',
-      },
-      'lipid': {
-        'title': 'Comprehensive Lipid & Cardio Panel',
-        'type': 'Cardiology & ECG',
-        'text': 'Total Cholesterol: 218 mg/dL\nLDL Cholesterol: 138 mg/dL\nHDL Cholesterol: 52 mg/dL\nTriglycerides: 140 mg/dL',
-      },
-      'metabolic': {
-        'title': 'Metabolic & Glucose Panel',
-        'type': 'Endocrine & Metabolic',
-        'text': 'Fasting Blood Glucose: 108 mg/dL\nHbA1c: 5.9 %',
-      },
-      'thyroid': {
-        'title': 'Thyroid Function Profile',
-        'type': 'Endocrine & Metabolic',
-        'text': 'TSH: 4.8 mIU/L',
-      },
-      'liver': {
-        'title': 'Hepatic Function Panel (LFT)',
-        'type': 'Laboratory Pathology',
-        'text': 'ALT (SGPT): 32 U/L\nAST (SGOT): 28 U/L',
-      },
-      'kidney': {
-        'title': 'Renal Function Panel (KFT)',
-        'type': 'Laboratory Pathology',
-        'text': 'Serum Creatinine: 1.05 mg/dL',
-      },
-    };
-
-    final spec = sampleMap[sampleType] ?? sampleMap['cbc']!;
-    final text = spec['text']!;
-    final bytes = Uint8List.fromList(utf8.encode(text));
-    final report = processFileOnDevice(
-      bytes: bytes,
-      filename: '${sampleType}_panel_local.txt',
-      patientName: patientName,
-      reportType: spec['type']!,
-    );
-
-    return MedicalReport(
-      id: report.id,
-      token: report.token,
-      patientName: report.patientName,
-      filename: report.filename,
-      createdAt: report.createdAt,
-      reportType: spec['type']!,
-      source: 'On-Device Sample Panel',
-      reportTitle: spec['title']!,
-      summaryOverview: report.summaryOverview,
-      disclaimer: report.disclaimer,
-      parameters: report.parameters,
-      generalObservations: report.generalObservations,
-      questionsForDoctor: report.questionsForDoctor,
-      doctorNotes: const [],
-      localBytes: bytes,
-      rawText: text,
       isOnDeviceOnly: true,
     );
   }

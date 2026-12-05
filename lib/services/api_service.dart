@@ -540,4 +540,65 @@ class ApiService {
     }
     return null;
   }
+
+  static Future<bool> verifyAccountPassword(String email, String password) async {
+    try {
+      final res = await http.post(
+        Uri.parse("$baseUrl/api/auth/login"),
+        headers: {"Content-Type": "application/json"},
+        body: json.encode({"email": email, "password": password}),
+      );
+      return res.statusCode == 200;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> getMedicalProfile(String uid) async {
+    try {
+      final res = await http.get(Uri.parse("$baseUrl/api/patients/$uid/medical-profile"));
+      if (res.statusCode == 200) {
+        return json.decode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      // Fallback
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> syncMedicalProfile({
+    required String uid,
+    required String patientName,
+    required String reportType,
+    required List<ReportParameter> parameters,
+    String? recordedAt,
+  }) async {
+    try {
+      final res = await http.post(
+        Uri.parse("$baseUrl/api/patients/$uid/medical-profile"),
+        headers: {"Content-Type": "application/json"},
+        body: json.encode({
+          "patient_name": patientName,
+          "report_type": reportType,
+          "recorded_at": recordedAt,
+          "parameters": parameters
+              .map((p) => {
+                    "name": p.name,
+                    "value": p.value,
+                    "reference_range": p.referenceRange,
+                    "status": p.status,
+                    "explanation": p.explanation,
+                  })
+              .toList(),
+        }),
+      );
+      if (res.statusCode == 200) {
+        final data = json.decode(res.body) as Map<String, dynamic>;
+        return data['profile'] as Map<String, dynamic>?;
+      }
+    } catch (e) {
+      // Fallback
+    }
+    return null;
+  }
 }

@@ -6,6 +6,8 @@ import '../core/theme/app_typography.dart';
 import '../models/report_model.dart';
 import '../services/api_service.dart';
 import '../services/local_report_processor.dart';
+import '../services/local_vault_storage.dart';
+import '../shared/widgets/status_badge.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/health_trend_chart.dart';
 import 'report_detail_screen.dart';
@@ -49,10 +51,14 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
   bool _isLoadingReports = false;
   bool _isAnalyzing = false;
 
-  // Vault Organization & On-Device Upload
+  // Vault Organization, Interpreted Medical Profile & Locked Folder
   String _selectedFilterCategory = 'All';
-  String _selectedUploadCategory = 'Laboratory Pathology';
+  String _selectedUploadCategory = 'Auto-Detect';
   final _vaultSearchCtrl = TextEditingController();
+  Map<String, dynamic> _medicalProfileMetrics = {};
+  Map<String, dynamic> _medicalProfileClassifications = {};
+  bool _hasFolderPassword = false;
+  bool _isFolderUnlocked = false;
   static const List<String> _reportCategories = [
     'Laboratory Pathology',
     'Cardiology & ECG',
@@ -154,11 +160,16 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     });
   }
 
+  String get _activeUid => ApiService.currentUser?.uid ?? "usr_patient_1";
+
   Future<void> _loadAllPatientData() async {
     setState(() => _isLoadingReports = true);
     final patient = _patientNameCtrl.text.trim();
+    final uid = _activeUid;
 
-    final serverReports = await ApiService.getReports(patientName: patient);
+    final localReports = await LocalVaultStorage.loadReports(uid);
+    final hasPwd = await LocalVaultStorage.hasFolderPassword(uid);
+    final profile = await ApiService.getMedicalProfile(uid);
     final docs = await ApiService.getDoctors();
     final pairs = await ApiService.getPairings(patientName: patient);
     final appts = await ApiService.getAppointments(patientName: patient);
@@ -167,9 +178,13 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
 
     if (!mounted) return;
     setState(() {
-      // Preserve any on-device reports already in memory alongside synced records
-      final onDevice = _vaultReports.where((r) => r.isOnDeviceOnly).toList();
-      _vaultReports = [...onDevice, ...serverReports.where((sr) => !onDevice.any((od) => od.id == sr.id))];
+      _vaultReports = localReports;
+      _hasFolderPassword = hasPwd;
+      _isFolderUnlocked = false; // Always start locked on fresh login
+      if (profile != null) {
+        _medicalProfileMetrics = Map<String, dynamic>.from(profile['metrics'] ?? {});
+        _medicalProfileClassifications = Map<String, dynamic>.from(profile['classifications'] ?? {});
+      }
       if (_vaultReports.isNotEmpty && _selectedReport == null) {
         _selectedReport = _vaultReports.first;
         _tokenCtrl.text = _selectedReport!.token;
@@ -236,7 +251,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
       setState(() => _isAnalyzing = true);
       final bytes = await file.xFile.readAsBytes();
 
-      // 100% On-Device Processing — raw file is NEVER uploaded to any server or cloud
+      // 100% On-Device Processing & Classification — raw file NEVER uploaded to server
       final report = LocalReportProcessor.processFileOnDevice(
         bytes: bytes,
         filename: file.name,
@@ -244,18 +259,50 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
         reportType: _selectedUploadCategory,
       );
 
+      final uid = _activeUid;
+      final updatedList = [report, ..._vaultReports];
+      await LocalVaultStorage.saveReports(uid, updatedList);
+
+      // Sync ONLY interpreted biomarker profile (never raw file) to server so it's accessible anywhere
+      final syncedProfile = await ApiService.syncMedicalProfile(
+        uid: uid,
+        patientName: _patientNameCtrl.text.trim(),
+        reportType: report.reportType,
+        parameters: report.parameters,
+        recordedAt: report.createdAt,
+      );
+
       if (!mounted) return;
       setState(() {
         _isAnalyzing = false;
         _selectedReport = report;
         _tokenCtrl.text = report.token;
-        _vaultReports.insert(0, report);
+        _vaultReports = updatedList;
+        if (syncedProfile != null) {
+          _medicalProfileMetrics = Map<String, dynamic>.from(syncedProfile['metrics'] ?? {});
+          _medicalProfileClassifications = Map<String, dynamic>.from(syncedProfile['classifications'] ?? {});
+        } else {
+          // Local fallback update if offline
+          for (final p in report.parameters) {
+            _medicalProfileMetrics[p.name] = {
+              'name': p.name,
+              'value': p.value,
+              'reference_range': p.referenceRange,
+              'status': p.status,
+              'explanation': p.explanation,
+              'category': report.reportType,
+              'updated_at': report.createdAt,
+            };
+          }
+          _medicalProfileClassifications[report.reportType] =
+              (_medicalProfileClassifications[report.reportType] as int? ?? 0) + 1;
+        }
       });
       if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text("Processed '${file.name}' locally on-device (no cloud upload)"),
+          content: Text("Classified as ${report.reportType} & updated Medical Profile (document kept on-device)"),
           backgroundColor: AppColors.primary,
         ),
       );
@@ -270,30 +317,6 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
         ),
       );
     }
-  }
-
-  Future<void> _generateSampleReport(String sampleType) async {
-    setState(() => _isAnalyzing = true);
-    final report = LocalReportProcessor.generateSampleOnDevice(
-      sampleType: sampleType,
-      patientName: _patientNameCtrl.text.trim(),
-    );
-
-    setState(() {
-      _isAnalyzing = false;
-      _selectedReport = report;
-      _tokenCtrl.text = report.token;
-      _vaultReports.insert(0, report);
-    });
-    if (widget.onReportLoaded != null) widget.onReportLoaded!(report);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text("Loaded ${sampleType.toUpperCase()} panel on-device"),
-        backgroundColor: AppColors.primary,
-      ),
-    );
-    _openReportDetail(report);
   }
 
   void _openReportDetail(MedicalReport report) {
@@ -317,20 +340,248 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
   }
 
   Future<void> _deleteReport(String id) async {
-    final target = _vaultReports.where((r) => r.id == id).toList();
-    if (target.isNotEmpty && !target.first.isOnDeviceOnly) {
-      await ApiService.deleteReport(id);
-    }
+    final updated = _vaultReports.where((r) => r.id != id).toList();
+    await LocalVaultStorage.saveReports(_activeUid, updated);
     if (!mounted) return;
     setState(() {
-      _vaultReports.removeWhere((r) => r.id == id);
+      _vaultReports = updated;
       if (_selectedReport?.id == id) {
         _selectedReport = _vaultReports.isNotEmpty ? _vaultReports.first : null;
       }
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("Document removed from vault.")),
+      const SnackBar(content: Text("Document removed from device vault.")),
     );
+  }
+
+  // ------------------ Locked Folder Password Dialogs ------------------
+
+  Future<void> _handleAddDocumentTap() async {
+    if (!_hasFolderPassword) {
+      final created = await _showSetFolderPasswordDialog();
+      if (!created) return;
+    } else if (!_isFolderUnlocked) {
+      final unlocked = await _showUnlockFolderDialog();
+      if (!unlocked) return;
+    }
+    if (mounted) _showUploadSheet();
+  }
+
+  Future<bool> _showSetFolderPasswordDialog() async {
+    final pwdCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    String? err;
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text("Set Locked Folder Password", style: AppTypography.h3),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                "Your uploaded medical documents stay encrypted/locked on this device. Set a password to protect your folder.",
+                style: AppTypography.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: pwdCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: "Folder Password (min 4 chars)"),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: confirmCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: "Confirm Folder Password"),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 8),
+                Text(err!, style: AppTypography.caption.copyWith(color: AppColors.critical)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Cancel")),
+            ElevatedButton(
+              onPressed: () async {
+                if (pwdCtrl.text.trim().length < 4) {
+                  setDlgState(() => err = "Password must be at least 4 characters.");
+                  return;
+                }
+                if (pwdCtrl.text != confirmCtrl.text) {
+                  setDlgState(() => err = "Passwords do not match.");
+                  return;
+                }
+                await LocalVaultStorage.setFolderPassword(_activeUid, pwdCtrl.text.trim());
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text("Save & Unlock"),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (res == true && mounted) {
+      setState(() {
+        _hasFolderPassword = true;
+        _isFolderUnlocked = true;
+      });
+      return true;
+    }
+    return false;
+  }
+
+  Future<bool> _showUnlockFolderDialog() async {
+    final pwdCtrl = TextEditingController();
+    String? err;
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text("Unlock Documents Folder", style: AppTypography.h3),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text("Enter your Locked Folder password to access your on-device documents.", style: AppTypography.bodySmall),
+              const SizedBox(height: 12),
+              TextField(
+                controller: pwdCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: "Folder Password",
+                  prefixIcon: Icon(Icons.lock_outline_rounded, size: 18),
+                ),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 8),
+                Text(err!, style: AppTypography.caption.copyWith(color: AppColors.critical)),
+              ],
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () {
+                    Navigator.pop(ctx, false);
+                    _showResetFolderPasswordDialog();
+                  },
+                  child: const Text("Forgot Folder Password?", style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Cancel")),
+            ElevatedButton(
+              onPressed: () async {
+                final ok = await LocalVaultStorage.verifyFolderPassword(_activeUid, pwdCtrl.text.trim());
+                if (!ok) {
+                  setDlgState(() => err = "Incorrect folder password.");
+                  return;
+                }
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              },
+              child: const Text("Unlock"),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (res == true && mounted) {
+      setState(() => _isFolderUnlocked = true);
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _showResetFolderPasswordDialog() async {
+    final mainPwdCtrl = TextEditingController();
+    final newFolderPwdCtrl = TextEditingController();
+    String? err;
+    bool busy = false;
+
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text("Reset Folder Password", style: AppTypography.h3),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                "Verify your main MediSync account password to set a new Locked Folder password.",
+                style: AppTypography.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: mainPwdCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: "Main Account Password",
+                  prefixIcon: Icon(Icons.account_circle_outlined, size: 18),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: newFolderPwdCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: "New Folder Password (min 4 chars)",
+                  prefixIcon: Icon(Icons.vpn_key_outlined, size: 18),
+                ),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 8),
+                Text(err!, style: AppTypography.caption.copyWith(color: AppColors.critical)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Cancel")),
+            ElevatedButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (newFolderPwdCtrl.text.trim().length < 4) {
+                        setDlgState(() => err = "New folder password must be at least 4 characters.");
+                        return;
+                      }
+                      setDlgState(() {
+                        busy = true;
+                        err = null;
+                      });
+                      final email = ApiService.currentUser?.email ?? '';
+                      final verified = await ApiService.verifyAccountPassword(email, mainPwdCtrl.text.trim());
+                      if (!verified) {
+                        setDlgState(() {
+                          busy = false;
+                          err = "Main account password is incorrect.";
+                        });
+                        return;
+                      }
+                      await LocalVaultStorage.setFolderPassword(_activeUid, newFolderPwdCtrl.text.trim());
+                      if (ctx.mounted) Navigator.pop(ctx, true);
+                    },
+              child: busy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                  : const Text("Verify & Reset"),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (res == true && mounted) {
+      setState(() {
+        _hasFolderPassword = true;
+        _isFolderUnlocked = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Folder password reset and unlocked!"), backgroundColor: AppColors.primary),
+      );
+    }
   }
 
   Future<void> _pairWithDoctor(Doctor doc) async {
@@ -468,6 +719,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
   }
 
   void _showUploadSheet() {
+    final uploadOptions = ['Auto-Detect', ..._reportCategories];
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -497,17 +749,17 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               ),
               const SizedBox(height: 4),
               const Text(
-                "Documents are analyzed and stored 100% locally on your device — never uploaded to any server or cloud.",
+                "Documents stay strictly inside your Locked Folder on this device. Only interpreted clinical indicators sync to your Medical Profile.",
                 style: AppTypography.bodySmall,
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                initialValue: _selectedUploadCategory,
+                initialValue: uploadOptions.contains(_selectedUploadCategory) ? _selectedUploadCategory : 'Auto-Detect',
                 decoration: const InputDecoration(
-                  labelText: "Document Category",
-                  prefixIcon: Icon(Icons.folder_outlined, size: 18),
+                  labelText: "Classification (Auto-Detect recommended)",
+                  prefixIcon: Icon(Icons.auto_awesome_outlined, size: 18),
                 ),
-                items: _reportCategories
+                items: uploadOptions
                     .map((cat) => DropdownMenuItem(value: cat, child: Text(cat, style: AppTypography.body)))
                     .toList(),
                 onChanged: (v) {
@@ -517,7 +769,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   }
                 },
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               ElevatedButton.icon(
                 onPressed: () {
                   Navigator.pop(ctx);
@@ -525,23 +777,6 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                 },
                 icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
                 label: const Text("Select PDF, Image, or Text File"),
-              ),
-              const SizedBox(height: 16),
-              const Divider(),
-              const SizedBox(height: 8),
-              const Text("Quick Sample Panels (Processed Locally)", style: AppTypography.caption),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _sampleChip("cbc", "CBC", Icons.water_drop_outlined, closeModalCtx: ctx),
-                  _sampleChip("lipid", "Lipid", Icons.favorite_border_rounded, closeModalCtx: ctx),
-                  _sampleChip("metabolic", "Metabolic", Icons.science_outlined, closeModalCtx: ctx),
-                  _sampleChip("thyroid", "Thyroid", Icons.biotech_outlined, closeModalCtx: ctx),
-                  _sampleChip("liver", "Liver", Icons.medical_services_outlined, closeModalCtx: ctx),
-                  _sampleChip("kidney", "Kidney", Icons.healing_outlined, closeModalCtx: ctx),
-                ],
               ),
             ],
           ),
@@ -556,7 +791,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
       backgroundColor: AppColors.background,
       floatingActionButton: _currentIndex == 0
           ? FloatingActionButton.extended(
-              onPressed: _isAnalyzing ? null : _showUploadSheet,
+              onPressed: _isAnalyzing ? null : _handleAddDocumentTap,
               backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
               icon: const Icon(Icons.add_rounded, size: 26),
@@ -597,7 +832,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     );
   }
 
-  // ------------------ Tab 1: Centralized Medical Vault (Layer 1) ------------------
+  // ------------------ Tab 1: Personal Medical Vault (Medical Profile + Locked Folder) ------------------
 
   List<MedicalReport> get _filteredVaultReports {
     final query = _vaultSearchCtrl.text.trim().toLowerCase();
@@ -613,8 +848,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
       final matchesMeta = r.reportTitle.toLowerCase().contains(query) ||
           r.filename.toLowerCase().contains(query) ||
           r.token.toLowerCase().contains(query) ||
-          r.reportType.toLowerCase().contains(query) ||
-          r.source.toLowerCase().contains(query);
+          r.reportType.toLowerCase().contains(query);
       final matchesParam = r.parameters.any((p) => p.name.toLowerCase().contains(query));
       return matchesMeta || matchesParam;
     }).toList();
@@ -622,7 +856,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
 
   Widget _buildVaultTab() {
     final filteredReports = _filteredVaultReports;
-    final mrn = ApiService.currentUser?.mrn ?? "MRN-78219";
+    final mrn = ApiService.currentUser?.mrn ?? "Assigned on Pairing";
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 92),
@@ -642,7 +876,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                     color: AppColors.primary,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(Icons.lock_outline_rounded, color: Colors.white, size: 22),
+                  child: const Icon(Icons.health_and_safety_outlined, color: Colors.white, size: 22),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -652,7 +886,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                       const Text("Personal Medical Vault", style: AppTypography.h3),
                       const SizedBox(height: 2),
                       Text(
-                        "${_patientNameCtrl.text} • $mrn • On-Device Private",
+                        "${_patientNameCtrl.text} • $mrn",
                         style: AppTypography.bodySmall,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -669,7 +903,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                     border: Border.all(color: AppColors.border, width: 1),
                   ),
                   child: Text(
-                    "${_vaultReports.length} Docs",
+                    "${_medicalProfileMetrics.length} Metrics",
                     style: AppTypography.badge.copyWith(color: AppColors.primaryDark),
                   ),
                 ),
@@ -686,13 +920,20 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   children: [
                     CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2.5),
                     SizedBox(height: 12),
-                    Text("Processing medical document locally on-device...", style: AppTypography.bodySmall),
+                    Text("Classifying & interpreting medical indicators on-device...", style: AppTypography.bodySmall),
                   ],
                 ),
               ),
             ),
 
-          // Available Documents Section (with big obvious + button)
+          // 1. Synced Interpreted Patient Medical Profile (Accessible Anywhere)
+          _buildInterpretedMedicalProfileCard(),
+          const SizedBox(height: 16),
+
+          // 2. Real Longitudinal Chart (only if >= 2 real readings exist)
+          _buildRealTrendCardIfAvailable(),
+
+          // 3. Locked Documents Folder (Available Documents stored strictly on-device)
           AppCard(
             variant: CardVariant.standard,
             padding: const EdgeInsets.all(20),
@@ -701,143 +942,344 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               children: [
                 Row(
                   children: [
-                    const Expanded(
+                    Icon(
+                      _isFolderUnlocked ? Icons.folder_open_rounded : Icons.folder_rounded,
+                      color: AppColors.primary,
+                      size: 24,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text("Available Documents", style: AppTypography.h3),
-                          SizedBox(height: 2),
-                          Text("Tap any document to open summary, biomarkers & preview", style: AppTypography.bodySmall),
+                          const Text("Available Documents (Locked Folder)", style: AppTypography.h3),
+                          Text(
+                            _isFolderUnlocked
+                                ? "Unlocked on this device • ${_vaultReports.length} document(s)"
+                                : "Protected on-device • Unlock to view or upload documents",
+                            style: AppTypography.bodySmall,
+                          ),
                         ],
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Tooltip(
-                      message: "Upload Medical Report",
-                      child: Material(
-                        color: AppColors.primary,
-                        borderRadius: BorderRadius.circular(14),
-                        child: InkWell(
+                    if (_isFolderUnlocked) ...[
+                      IconButton(
+                        icon: const Icon(Icons.lock_outline_rounded, color: AppColors.textSecondary),
+                        tooltip: "Lock Folder",
+                        onPressed: () => setState(() => _isFolderUnlocked = false),
+                      ),
+                      const SizedBox(width: 4),
+                      Tooltip(
+                        message: "Upload Medical Report",
+                        child: Material(
+                          color: AppColors.primary,
                           borderRadius: BorderRadius.circular(14),
-                          onTap: _isAnalyzing ? null : _showUploadSheet,
-                          child: const SizedBox(
-                            width: 48,
-                            height: 48,
-                            child: Icon(Icons.add_rounded, color: Colors.white, size: 30),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: _isAnalyzing ? null : _handleAddDocumentTap,
+                            child: const SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Icon(Icons.add_rounded, color: Colors.white, size: 28),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _vaultSearchCtrl,
-                  decoration: InputDecoration(
-                    hintText: "Search documents, biomarkers, or tokens...",
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    suffixIcon: _vaultSearchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded, size: 18),
-                            onPressed: () => _vaultSearchCtrl.clear(),
-                          )
-                        : null,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _filterChip('All'),
-                      _filterChip('Flagged'),
-                      ..._reportCategories.map(_filterChip),
-                    ],
-                  ),
-                ),
                 const SizedBox(height: 16),
-                if (_isLoadingReports)
-                  const Center(child: CircularProgressIndicator(color: AppColors.primary))
-                else if (filteredReports.isEmpty)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: _showUploadSheet,
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Column(
-                        children: [
-                          const Icon(Icons.add_circle_outline_rounded, size: 36, color: AppColors.primary),
-                          const SizedBox(height: 8),
-                          Text(
-                            _vaultReports.isEmpty
-                                ? "No documents yet. Tap + to add a medical report (processed 100% on-device)."
-                                : "No documents match your filter.",
-                            style: AppTypography.bodySmall,
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
+                if (!_hasFolderPassword)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Column(
+                      children: [
+                        const Icon(Icons.enhanced_encryption_outlined, size: 34, color: AppColors.primary),
+                        const SizedBox(height: 8),
+                        const Text("Set Your Locked Folder Password", style: AppTypography.bodyMedium),
+                        const SizedBox(height: 4),
+                        const Text(
+                          "Your uploaded reports stay on this device inside a password-protected folder.",
+                          style: AppTypography.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          onPressed: _showSetFolderPasswordDialog,
+                          icon: const Icon(Icons.lock_person_outlined, size: 18),
+                          label: const Text("Set Folder Password"),
+                        ),
+                      ],
                     ),
                   )
-                else
-                  ..._buildOrganizedReportList(filteredReports),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Longitudinal Health Trend Visualizer
-          AppCard(
-            variant: CardVariant.standard,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Expanded(
-                      child: Text("Longitudinal Health Biomarkers", style: AppTypography.h3),
+                else if (!_isFolderUnlocked)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSecondary,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Text(
-                        "30-Day Trend",
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-                      ),
+                    child: Column(
+                      children: [
+                        const Icon(Icons.lock_rounded, size: 36, color: AppColors.primaryDark),
+                        const SizedBox(height: 8),
+                        const Text("Documents Folder is Locked", style: AppTypography.bodyMedium),
+                        const SizedBox(height: 4),
+                        const Text(
+                          "Enter your folder password to view or add on-device medical documents.",
+                          style: AppTypography.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 14),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            ElevatedButton.icon(
+                              onPressed: _showUnlockFolderDialog,
+                              icon: const Icon(Icons.lock_open_rounded, size: 18),
+                              label: const Text("Unlock Folder"),
+                            ),
+                            TextButton(
+                              onPressed: _showResetFolderPasswordDialog,
+                              child: const Text("Forgot Password?"),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const HealthTrendChart(
-                  title: "Hemoglobin (Blood Oxygenation)",
-                  unit: "g/dL",
-                  minReference: 12.0,
-                  maxReference: 15.5,
-                  referenceRangeLabel: "12.0 - 15.5 g/dL",
-                  points: [
-                    HealthDataPoint(date: "Oct 12", value: 13.2, displayValue: "13.2"),
-                    HealthDataPoint(date: "Oct 28", value: 12.6, displayValue: "12.6"),
-                    HealthDataPoint(date: "Nov 08", value: 12.1, displayValue: "12.1"),
-                    HealthDataPoint(date: "Nov 15", value: 11.4, displayValue: "11.4", isOutOfRange: true),
-                  ],
-                ),
+                  )
+                else ...[
+                  TextField(
+                    controller: _vaultSearchCtrl,
+                    decoration: InputDecoration(
+                      hintText: "Search documents, biomarkers, or tokens...",
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                      suffixIcon: _vaultSearchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear_rounded, size: 18),
+                              onPressed: () => _vaultSearchCtrl.clear(),
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _filterChip('All'),
+                        _filterChip('Flagged'),
+                        ..._reportCategories.map(_filterChip),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (_isLoadingReports)
+                    const Center(child: CircularProgressIndicator(color: AppColors.primary))
+                  else if (filteredReports.isEmpty)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _handleAddDocumentTap,
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Column(
+                          children: [
+                            const Icon(Icons.add_circle_outline_rounded, size: 36, color: AppColors.primary),
+                            const SizedBox(height: 8),
+                            Text(
+                              _vaultReports.isEmpty
+                                  ? "No documents yet. Tap + to add a medical report."
+                                  : "No documents match your filter.",
+                              style: AppTypography.bodySmall,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    ..._buildOrganizedReportList(filteredReports),
+                ],
               ],
             ),
           ),
         ],
       ),
     );
+  }
+
+  Widget _buildInterpretedMedicalProfileCard() {
+    final entries = _medicalProfileMetrics.values
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+
+    return AppCard(
+      variant: CardVariant.standard,
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.analytics_outlined, color: AppColors.primary, size: 22),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text("Interpreted Medical Profile", style: AppTypography.h3),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSecondary,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Text(
+                  "Synced Anywhere",
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            "Clinical values interpreted from your uploaded reports (accessible from any device on login).",
+            style: AppTypography.bodySmall,
+          ),
+          if (_medicalProfileClassifications.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _medicalProfileClassifications.entries.map((e) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Text(
+                    "${e.key}: ${e.value}",
+                    style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryDark),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+          const SizedBox(height: 14),
+          if (entries.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: const Text(
+                "No medical profile data yet. Upload your first medical report using + to build your interpreted health profile.",
+                style: AppTypography.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+            )
+          else
+            ...entries.map((m) {
+              final status = m['status']?.toString() ?? 'Normal';
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(m['name']?.toString() ?? '', style: AppTypography.bodyMedium),
+                          const SizedBox(height: 2),
+                          Text(
+                            "Ref: ${m['reference_range'] ?? 'N/A'} • ${m['category'] ?? ''}",
+                            style: AppTypography.caption,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(m['value']?.toString() ?? '', style: AppTypography.h3),
+                        const SizedBox(height: 4),
+                        StatusBadge(status: status),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRealTrendCardIfAvailable() {
+    for (final raw in _medicalProfileMetrics.values) {
+      final m = Map<String, dynamic>.from(raw as Map);
+      final hist = (m['history'] as List<dynamic>? ?? []);
+      if (hist.length >= 2) {
+        final points = <HealthDataPoint>[];
+        for (final h in hist) {
+          final hm = Map<String, dynamic>.from(h as Map);
+          final valStr = hm['value']?.toString() ?? '';
+          final numMatch = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(valStr);
+          final numVal = numMatch != null ? double.tryParse(numMatch.group(1)!) : null;
+          if (numVal != null) {
+            points.add(HealthDataPoint(
+              date: hm['date']?.toString() ?? '',
+              value: numVal,
+              displayValue: valStr,
+              isOutOfRange: (hm['status']?.toString().toLowerCase() ?? 'normal') != 'normal',
+            ));
+          }
+        }
+        if (points.length >= 2) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: AppCard(
+              variant: CardVariant.standard,
+              padding: const EdgeInsets.all(20),
+              child: HealthTrendChart(
+                title: "${m['name']} Trend",
+                unit: "",
+                minReference: 0,
+                maxReference: 999,
+                referenceRangeLabel: m['reference_range']?.toString() ?? '',
+                points: points,
+              ),
+            ),
+          );
+        }
+      }
+    }
+    return const SizedBox.shrink();
   }
 
   Widget _filterChip(String label) {
@@ -941,38 +1383,23 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   ),
                 ),
               ),
-              if (r.isOnDeviceOnly)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceSecondary,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    "On-Device",
-                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
-                  ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSecondary,
+                  borderRadius: BorderRadius.circular(6),
                 ),
+                child: const Text(
+                  "On-Device",
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                ),
+              ),
             ],
           ),
         ),
         trailing: const Icon(Icons.open_in_new_rounded, size: 16, color: AppColors.primary),
         onTap: () => _openReportDetail(r),
       ),
-    );
-  }
-
-  Widget _sampleChip(String type, String label, IconData icon, {BuildContext? closeModalCtx}) {
-    return ActionChip(
-      avatar: Icon(icon, size: 15, color: AppColors.primaryDark),
-      label: Text(label),
-      backgroundColor: AppColors.surfaceSubtle,
-      side: const BorderSide(color: AppColors.border, width: 1),
-      labelStyle: AppTypography.caption.copyWith(color: AppColors.textPrimary, fontWeight: FontWeight.w600),
-      onPressed: () {
-        if (closeModalCtx != null) Navigator.pop(closeModalCtx);
-        _generateSampleReport(type);
-      },
     );
   }
 
