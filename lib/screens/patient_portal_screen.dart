@@ -1830,16 +1830,381 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     }
   }
 
-  Widget _buildDoctorsAndVisitsTab() {
-    final filteredDocs = _filteredDoctors;
-    final specialties = <String>{'All', 'Available Today', ..._doctors.map((d) => d.specialty)}.toList();
+  Future<void> _openBookAppointmentPage() async {
+    await _refreshDoctorsList();
+    if (_selectedDoctorId != null) {
+      await _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
+    }
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setPageState) {
+            final filteredDocs = _filteredDoctors;
+            final specialties = <String>{'All', 'Available Today', ..._doctors.map((d) => d.specialty)}.toList();
 
+            return Scaffold(
+              backgroundColor: AppColors.background,
+              appBar: AppBar(
+                backgroundColor: AppColors.surface,
+                elevation: 0,
+                title: const Text("Book Appointment", style: AppTypography.h3),
+              ),
+              body: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 900),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Find a Specialist (Name, Specialization, Layman Symptoms + Filters)
+                        AppCard(
+                          variant: CardVariant.standard,
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.search_rounded, color: AppColors.primary, size: 20),
+                                  const SizedBox(width: 8),
+                                  const Expanded(child: Text("Find a Specialist", style: AppTypography.h3)),
+                                  IconButton(
+                                    icon: const Icon(Icons.refresh_rounded, size: 18, color: AppColors.primary),
+                                    tooltip: "Refresh doctors",
+                                    onPressed: () async {
+                                      await _refreshDoctorsList();
+                                      setPageState(() {});
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                "Search by doctor name, specialization, or symptoms (e.g. heart, sugar, thyroid, breathing, skin):",
+                                style: AppTypography.bodySmall,
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _docSearchCtrl,
+                                onChanged: (_) => setPageState(() {}),
+                                decoration: InputDecoration(
+                                  hintText: "Try 'chest pain', 'sugar', 'Cardiology', or doctor name...",
+                                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                                  suffixIcon: _docSearchCtrl.text.isNotEmpty
+                                      ? IconButton(
+                                          icon: const Icon(Icons.clear_rounded, size: 18),
+                                          onPressed: () {
+                                            _docSearchCtrl.clear();
+                                            setPageState(() {});
+                                          },
+                                        )
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: specialties.map((spec) {
+                                    final sel = _selectedSpecialtyFilter == spec;
+                                    return Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: FilterChip(
+                                        label: Text(spec),
+                                        selected: sel,
+                                        onSelected: (_) {
+                                          setState(() => _selectedSpecialtyFilter = spec);
+                                          setPageState(() {});
+                                        },
+                                        selectedColor: AppColors.surfaceSecondary,
+                                        backgroundColor: AppColors.surfaceSubtle,
+                                        checkmarkColor: AppColors.primaryDark,
+                                        side: BorderSide(color: sel ? AppColors.primary : AppColors.border),
+                                        labelStyle: AppTypography.caption.copyWith(
+                                          color: sel ? AppColors.primaryDark : AppColors.textSecondary,
+                                          fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              if (filteredDocs.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 12),
+                                  child: Text("No doctors match your search or filter.", style: AppTypography.bodySmall),
+                                )
+                              else
+                                ...filteredDocs.map((doc) {
+                                  final isPaired = _pairings.any((p) => p.doctorId == doc.id);
+                                  final isSelected = _selectedDoctorId == doc.id;
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: isSelected ? AppColors.surfaceSecondary.withValues(alpha: 0.35) : AppColors.surface,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: isSelected ? AppColors.primary : AppColors.border, width: isSelected ? 1.5 : 1),
+                                    ),
+                                    child: InkWell(
+                                      onTap: () async {
+                                        setState(() => _selectedDoctorId = doc.id);
+                                        setPageState(() {});
+                                        await _loadDoctorSlots(doc.id, _selectedDate);
+                                        setPageState(() {});
+                                      },
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 40,
+                                            height: 40,
+                                            decoration: BoxDecoration(
+                                              color: AppColors.surfaceSecondary,
+                                              borderRadius: BorderRadius.circular(10),
+                                            ),
+                                            child: const Icon(Icons.medical_services_outlined, color: AppColors.primaryDark, size: 20),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(doc.name, style: AppTypography.bodyMedium),
+                                                Text("${doc.specialty} • ${doc.qualification}", style: AppTypography.bodySmall),
+                                                Text(
+                                                  "${doc.availableDays.join(', ')} • ${doc.availableTime}",
+                                                  style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.primaryDark),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (isPaired)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                              decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
+                                              child: const Text("Paired", style: TextStyle(color: AppColors.primaryDark, fontSize: 11, fontWeight: FontWeight.bold)),
+                                            )
+                                          else
+                                            OutlinedButton(
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                              ),
+                                              onPressed: () async {
+                                                await _pairWithDoctor(doc);
+                                                setPageState(() {});
+                                              },
+                                              child: const Text("Pair"),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Real-Time Slot Booking Card
+                        AppCard(
+                          variant: CardVariant.standard,
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Row(
+                                children: [
+                                  Icon(Icons.calendar_month_outlined, color: AppColors.primary, size: 20),
+                                  SizedBox(width: 8),
+                                  Text("Select Date & Live Time Slot", style: AppTypography.h3),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              DropdownButtonFormField<String>(
+                                initialValue: _doctors.any((d) => d.id == _selectedDoctorId) ? _selectedDoctorId : null,
+                                decoration: const InputDecoration(labelText: "Selected Physician"),
+                                items: _doctors
+                                    .map((d) => DropdownMenuItem(value: d.id, child: Text("${d.name} (${d.specialty})")))
+                                    .toList(),
+                                onChanged: (val) async {
+                                  if (val != null) {
+                                    setState(() => _selectedDoctorId = val);
+                                    setPageState(() {});
+                                    await _loadDoctorSlots(val, _selectedDate);
+                                    setPageState(() {});
+                                  }
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: () async {
+                                        await _pickAppointmentDate();
+                                        setPageState(() {});
+                                      },
+                                      icon: const Icon(Icons.date_range_rounded, size: 18),
+                                      label: Text("Date: $_selectedDate"),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton(
+                                    icon: const Icon(Icons.sync_rounded, color: AppColors.primary),
+                                    tooltip: "Refresh live slots",
+                                    onPressed: _selectedDoctorId == null
+                                        ? null
+                                        : () async {
+                                            await _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
+                                            setPageState(() {});
+                                          },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              const Text("Available Time Slots", style: AppTypography.sectionHeader),
+                              const SizedBox(height: 8),
+                              if (_isLoadingSlots)
+                                const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(color: AppColors.primary)))
+                              else if (!_slotsAvailable && _doctorSlots.isEmpty)
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.warningLight,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: AppColors.warningBorder),
+                                  ),
+                                  child: Text(
+                                    _slotsReason ?? "Doctor is unavailable on $_selectedDate",
+                                    style: AppTypography.bodySmall.copyWith(color: AppColors.warning, fontWeight: FontWeight.w600),
+                                  ),
+                                )
+                              else
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: _doctorSlots.map((slot) {
+                                    final time = slot['time'].toString();
+                                    final isAvail = slot['available'] == true;
+                                    final isSel = _selectedTime == time && isAvail;
+                                    return ChoiceChip(
+                                      label: Text(isAvail ? time : "$time (Booked)"),
+                                      selected: isSel,
+                                      onSelected: isAvail
+                                          ? (_) {
+                                              setState(() => _selectedTime = time);
+                                              setPageState(() {});
+                                            }
+                                          : null,
+                                      selectedColor: AppColors.primary,
+                                      disabledColor: AppColors.surfaceSubtle,
+                                      labelStyle: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: !isAvail
+                                            ? AppColors.textTertiary
+                                            : (isSel ? Colors.white : AppColors.textPrimary),
+                                        decoration: isAvail ? null : TextDecoration.lineThrough,
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              const SizedBox(height: 14),
+                              TextField(
+                                controller: _reasonCtrl,
+                                decoration: const InputDecoration(labelText: "Consultation Reason / Clinical Symptoms"),
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _tokenCtrl,
+                                decoration: const InputDecoration(labelText: "Attached Medical Vault Token (Optional)"),
+                              ),
+                              const SizedBox(height: 16),
+                              ElevatedButton(
+                                onPressed: (!_isBooking && _selectedTime != null && _selectedDoctorId != null)
+                                    ? () async {
+                                        setPageState(() {});
+                                        await _bookAppointment();
+                                        if (ctx.mounted) {
+                                          setPageState(() {});
+                                          Navigator.pop(ctx);
+                                        }
+                                      }
+                                    : null,
+                                child: Center(
+                                  child: _isBooking
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                        )
+                                      : const Text("Confirm Consultation Appointment"),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDoctorsAndVisitsTab() {
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Search & Filter Doctors
+          // Doctors Header + Prominent Book Appointment Button
+          AppCard(
+            variant: CardVariant.sage,
+            padding: const EdgeInsets.all(18),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.medical_services_outlined, color: Colors.white, size: 22),
+                ),
+                const SizedBox(width: 14),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("Doctors & Appointments", style: AppTypography.h3),
+                      SizedBox(height: 2),
+                      Text("View your scheduled visits or book a new consultation", style: AppTypography.bodySmall),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                ElevatedButton.icon(
+                  onPressed: _openBookAppointmentPage,
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+                  label: const Text("Book Appointment"),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Scheduled Clinical Appointments (Primary View)
           AppCard(
             variant: CardVariant.standard,
             padding: const EdgeInsets.all(20),
@@ -1847,272 +2212,61 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Icon(Icons.search_rounded, color: AppColors.primary, size: 20),
-                    const SizedBox(width: 8),
-                    const Expanded(child: Text("Find a Specialist", style: AppTypography.h3)),
+                    const Text("Your Scheduled Appointments", style: AppTypography.h3),
                     IconButton(
                       icon: const Icon(Icons.refresh_rounded, size: 18, color: AppColors.primary),
-                      tooltip: "Refresh doctors",
-                      onPressed: _refreshDoctorsList,
+                      tooltip: "Refresh appointments",
+                      onPressed: () async {
+                        final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+                        if (mounted && appts != null) {
+                          setState(() => _appointments = appts);
+                        }
+                      },
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                const Text(
-                  "Search by doctor name, specialization, or symptoms (e.g. heart, sugar, thyroid, breathing, skin):",
-                  style: AppTypography.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _docSearchCtrl,
-                  decoration: InputDecoration(
-                    hintText: "Try 'chest pain', 'sugar', 'Cardiology', or doctor name...",
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    suffixIcon: _docSearchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded, size: 18),
-                            onPressed: () => _docSearchCtrl.clear(),
-                          )
-                        : null,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: specialties.map((spec) {
-                      final sel = _selectedSpecialtyFilter == spec;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FilterChip(
-                          label: Text(spec),
-                          selected: sel,
-                          onSelected: (_) => setState(() => _selectedSpecialtyFilter = spec),
-                          selectedColor: AppColors.surfaceSecondary,
-                          backgroundColor: AppColors.surfaceSubtle,
-                          checkmarkColor: AppColors.primaryDark,
-                          side: BorderSide(color: sel ? AppColors.primary : AppColors.border),
-                          labelStyle: AppTypography.caption.copyWith(
-                            color: sel ? AppColors.primaryDark : AppColors.textSecondary,
-                            fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                if (filteredDocs.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text("No doctors match your search or filter.", style: AppTypography.bodySmall),
-                  )
-                else
-                  ...filteredDocs.map((doc) {
-                    final isPaired = _pairings.any((p) => p.doctorId == doc.id);
-                    final isSelected = _selectedDoctorId == doc.id;
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: isSelected ? AppColors.surfaceSecondary.withValues(alpha: 0.35) : AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: isSelected ? AppColors.primary : AppColors.border, width: isSelected ? 1.5 : 1),
-                      ),
-                      child: InkWell(
-                        onTap: () {
-                          setState(() => _selectedDoctorId = doc.id);
-                          _loadDoctorSlots(doc.id, _selectedDate);
-                        },
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: AppColors.surfaceSecondary,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: const Icon(Icons.medical_services_outlined, color: AppColors.primaryDark, size: 20),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(doc.name, style: AppTypography.bodyMedium),
-                                  Text("${doc.specialty} • ${doc.qualification}", style: AppTypography.bodySmall),
-                                  Text(
-                                    "${doc.availableDays.join(', ')} • ${doc.availableTime}",
-                                    style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.primaryDark),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (isPaired)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
-                                child: const Text("Paired", style: TextStyle(color: AppColors.primaryDark, fontSize: 11, fontWeight: FontWeight.bold)),
-                              )
-                            else
-                              OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                ),
-                                onPressed: () => _pairWithDoctor(doc),
-                                child: const Text("Pair"),
-                              ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Real-Time Slot Booking Card
-          AppCard(
-            variant: CardVariant.standard,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.calendar_month_outlined, color: AppColors.primary, size: 20),
-                    SizedBox(width: 8),
-                    Text("Book Appointment (Live Slots)", style: AppTypography.h3),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  initialValue: _doctors.any((d) => d.id == _selectedDoctorId) ? _selectedDoctorId : null,
-                  decoration: const InputDecoration(labelText: "Selected Physician"),
-                  items: _doctors
-                      .map((d) => DropdownMenuItem(value: d.id, child: Text("${d.name} (${d.specialty})")))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _selectedDoctorId = val);
-                      _loadDoctorSlots(val, _selectedDate);
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _pickAppointmentDate,
-                        icon: const Icon(Icons.date_range_rounded, size: 18),
-                        label: Text("Date: $_selectedDate"),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.sync_rounded, color: AppColors.primary),
-                      tooltip: "Refresh live slots",
-                      onPressed: _selectedDoctorId == null
-                          ? null
-                          : () => _loadDoctorSlots(_selectedDoctorId!, _selectedDate),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Text("Available Time Slots", style: AppTypography.sectionHeader),
-                const SizedBox(height: 8),
-                if (_isLoadingSlots)
-                  const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(color: AppColors.primary)))
-                else if (!_slotsAvailable && _doctorSlots.isEmpty)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.warningLight,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.warningBorder),
-                    ),
-                    child: Text(
-                      _slotsReason ?? "Doctor is unavailable on $_selectedDate",
-                      style: AppTypography.bodySmall.copyWith(color: AppColors.warning, fontWeight: FontWeight.w600),
-                    ),
-                  )
-                else
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _doctorSlots.map((slot) {
-                      final time = slot['time'].toString();
-                      final isAvail = slot['available'] == true;
-                      final isSel = _selectedTime == time && isAvail;
-                      return ChoiceChip(
-                        label: Text(isAvail ? time : "$time (Booked)"),
-                        selected: isSel,
-                        onSelected: isAvail ? (_) => setState(() => _selectedTime = time) : null,
-                        selectedColor: AppColors.primary,
-                        disabledColor: AppColors.surfaceSubtle,
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: !isAvail
-                              ? AppColors.textTertiary
-                              : (isSel ? Colors.white : AppColors.textPrimary),
-                          decoration: isAvail ? null : TextDecoration.lineThrough,
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _reasonCtrl,
-                  decoration: const InputDecoration(labelText: "Consultation Reason / Clinical Symptoms"),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _tokenCtrl,
-                  decoration: const InputDecoration(labelText: "Attached Medical Vault Token (Optional)"),
-                ),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: (!_isBooking && _selectedTime != null && _selectedDoctorId != null) ? _bookAppointment : null,
-                  child: Center(
-                    child: _isBooking
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                          )
-                        : const Text("Confirm Consultation Appointment"),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Appointments History
-          AppCard(
-            variant: CardVariant.standard,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text("Scheduled Clinical Appointments", style: AppTypography.h3),
                 const SizedBox(height: 12),
                 if (_appointments.isEmpty)
-                  const Text("No active appointments scheduled.", style: AppTypography.bodySmall)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Column(
+                      children: [
+                        const Icon(Icons.event_available_outlined, size: 32, color: AppColors.primary),
+                        const SizedBox(height: 8),
+                        const Text(
+                          "No appointments scheduled yet.",
+                          style: AppTypography.bodyMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          "Tap 'Book Appointment' above to search specialists and reserve a live slot.",
+                          style: AppTypography.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: _openBookAppointmentPage,
+                          icon: const Icon(Icons.calendar_month_outlined, size: 16),
+                          label: const Text("Book Appointment"),
+                        ),
+                      ],
+                    ),
+                  )
                 else
                   ..._appointments.map((a) => Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(12),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: AppColors.surfaceSubtle,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: AppColors.border),
                         ),
                         child: Row(
@@ -2123,15 +2277,24 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(a.doctorName, style: AppTypography.bodyMedium),
+                                  const SizedBox(height: 2),
                                   Text("${a.doctorSpecialty} • ${a.date} at ${a.time}", style: AppTypography.bodySmall),
-                                  if (a.reportToken != null)
-                                    Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
+                                  if (a.reason.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text("Reason: ${a.reason}", style: AppTypography.caption),
+                                    ),
+                                  if (a.reportToken != null && a.reportToken!.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
+                                    ),
                                 ],
                               ),
                             ),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(8)),
                               child: Text(a.status, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.primaryDark)),
                             ),
                           ],
@@ -2140,6 +2303,50 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 16),
+
+          // Paired Doctors Summary
+          if (_pairings.isNotEmpty)
+            AppCard(
+              variant: CardVariant.standard,
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text("Your Paired Physicians", style: AppTypography.h3),
+                  const SizedBox(height: 10),
+                  ..._pairings.map((p) => Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.handshake_outlined, size: 18, color: AppColors.primary),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(p.doctorName, style: AppTypography.bodyMedium),
+                                  Text(p.specialty, style: AppTypography.caption),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
+                              child: Text(p.status, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.primaryDark)),
+                            ),
+                          ],
+                        ),
+                      )),
+                ],
+              ),
+            ),
         ],
       ),
     );
