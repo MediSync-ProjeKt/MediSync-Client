@@ -250,23 +250,55 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
       final file = picked.first;
       setState(() => _isAnalyzing = true);
       final bytes = await file.xFile.readAsBytes();
+      final patientName = _patientNameCtrl.text.trim().isNotEmpty ? _patientNameCtrl.text.trim() : 'Patient';
 
-      // 100% On-Device Processing & Classification — raw file NEVER uploaded to server
-      final report = LocalReportProcessor.processFileOnDevice(
-        bytes: bytes,
-        filename: file.name,
-        patientName: _patientNameCtrl.text.trim(),
-        reportType: _selectedUploadCategory,
+      // Primary: Use MediSync RAG + PDF/Vision OCR Server Engine for accurate PDF & scanned OCR ingestion
+      final serverReport = await ApiService.uploadReportBytes(
+        bytes,
+        file.name,
+        patientName,
+        reportType: _selectedUploadCategory == 'Auto-Detect' ? 'Laboratory Pathology' : _selectedUploadCategory,
       );
+
+      final MedicalReport report;
+      if (serverReport != null) {
+        report = MedicalReport(
+          id: serverReport.id,
+          token: serverReport.token,
+          patientName: serverReport.patientName,
+          filename: serverReport.filename,
+          createdAt: serverReport.createdAt,
+          reportType: serverReport.reportType,
+          source: serverReport.source,
+          reportTitle: serverReport.reportTitle,
+          summaryOverview: serverReport.summaryOverview,
+          disclaimer: serverReport.disclaimer,
+          parameters: serverReport.parameters,
+          generalObservations: serverReport.generalObservations,
+          questionsForDoctor: serverReport.questionsForDoctor,
+          doctorNotes: serverReport.doctorNotes,
+          localBytes: bytes,
+          rawText: serverReport.rawText,
+          isOnDeviceOnly: false,
+        );
+      } else {
+        // Offline fallback: process locally on-device
+        report = LocalReportProcessor.processFileOnDevice(
+          bytes: bytes,
+          filename: file.name,
+          patientName: patientName,
+          reportType: _selectedUploadCategory,
+        );
+      }
 
       final uid = _activeUid;
       final updatedList = [report, ..._vaultReports];
       await LocalVaultStorage.saveReports(uid, updatedList);
 
-      // Sync ONLY interpreted biomarker profile (never raw file) to server so it's accessible anywhere
+      // Sync interpreted biomarker profile to server
       final syncedProfile = await ApiService.syncMedicalProfile(
         uid: uid,
-        patientName: _patientNameCtrl.text.trim(),
+        patientName: patientName,
         reportType: report.reportType,
         parameters: report.parameters,
         recordedAt: report.createdAt,
@@ -1480,7 +1512,8 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   runSpacing: 8,
                   children: [
                     _promptChip("Full Report Summary", "Summarize my entire medical report including all values and remarks."),
-                    _promptChip("Out-of-Range Levels", "Which levels are high or low in my report and what do they mean?"),
+                    _promptChip("High & Low Values", "Which values in my report are high, low, or out of range and what do they mean?"),
+                    _promptChip("Normal Values", "Which values in my report are normal and within reference range?"),
                     _promptChip("Remarks & Notes", "What remarks, notes, or doctor comments are on my report?"),
                     _promptChip("Questions for Doctor", "What questions should I ask my doctor about these results?"),
                     _promptChip("Which specialist should I visit?", "Which specialist doctor should I book an appointment with?"),
@@ -1616,6 +1649,34 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   ),
                 ),
             ],
+          ),
+        ),
+
+        // Persistent Quick Question Suggestions Strip
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: const BoxDecoration(
+            color: AppColors.surfaceSubtle,
+            border: Border(top: BorderSide(color: AppColors.border)),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _promptChip("📋 Full Summary", "Summarize my entire medical report including all values and remarks."),
+                const SizedBox(width: 8),
+                _promptChip("🔴 High & Low Values", "Which values in my report are high or low and what do they mean?"),
+                const SizedBox(width: 8),
+                _promptChip("🟢 Normal Values", "Which values in my report are within the normal reference range?"),
+                const SizedBox(width: 8),
+                _promptChip("📝 Remarks & Notes", "What remarks, notes, or doctor comments are on my report?"),
+                const SizedBox(width: 8),
+                _promptChip("❓ Questions for Doctor", "What questions should I ask my doctor about my report?"),
+                const SizedBox(width: 8),
+                _promptChip("🩺 Which Doctor?", "Which specialist doctor should I book an appointment with?"),
+              ],
+            ),
           ),
         ),
 

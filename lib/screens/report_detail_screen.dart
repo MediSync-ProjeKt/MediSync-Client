@@ -111,11 +111,14 @@ class ReportDetailScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Row(
                           children: [
-                            Icon(Icons.article_outlined, size: 18, color: AppColors.primary),
-                            SizedBox(width: 8),
-                            Text("Document Content (On-Device)", style: AppTypography.sectionHeader),
+                            const Icon(Icons.article_outlined, size: 18, color: AppColors.primary),
+                            const SizedBox(width: 8),
+                            Text(
+                              report.isOnDeviceOnly ? "Document Content (On-Device)" : "Extracted Document Content",
+                              style: AppTypography.sectionHeader,
+                            ),
                           ],
                         ),
                         const SizedBox(height: 10),

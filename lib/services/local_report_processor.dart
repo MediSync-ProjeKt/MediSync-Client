@@ -160,28 +160,121 @@ class LocalReportProcessor {
       explanation: 'Enzyme present in liver, heart, and skeletal muscle.',
       limitations: 'Not liver-specific; muscle exertion can elevate AST.',
     ),
+    _BiomarkerRule(
+      canonicalName: 'RBC Count',
+      aliases: ['rbc', 'red blood cell', 'erythrocytes'],
+      unit: 'mil/uL',
+      minRef: 4.0,
+      maxRef: 5.9,
+      refLabel: '4.0 - 5.9 mil/uL',
+      explanation: 'Red blood cells carry oxygen from the lungs throughout the body.',
+      limitations: 'Hydration status and altitude affect circulating RBC concentration.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'Hematocrit',
+      aliases: ['hematocrit', 'hct', 'pcv'],
+      unit: '%',
+      minRef: 36.0,
+      maxRef: 50.0,
+      refLabel: '36.0 - 50.0 %',
+      explanation: 'Proportion of whole blood volume composed of red blood cells.',
+      limitations: 'Dehydration can falsely elevate hematocrit.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'Free T4',
+      aliases: ['free t4', 'ft4'],
+      unit: 'ng/dL',
+      minRef: 0.8,
+      maxRef: 1.8,
+      refLabel: '0.8 - 1.8 ng/dL',
+      explanation: 'Unbound thyroxine hormone available for tissue metabolism.',
+      limitations: 'Evaluated alongside TSH for complete thyroid context.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'eGFR',
+      aliases: ['egfr', 'estimated gfr', 'glomerular filtration rate'],
+      unit: 'mL/min/1.73m2',
+      minRef: 90.0,
+      maxRef: 150.0,
+      refLabel: '>= 90 mL/min/1.73m2',
+      explanation: 'Estimated kidney filtration efficiency calculated from creatinine and age.',
+      limitations: 'Temporary dehydration or intense exercise before blood draw may shift values.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'Blood Urea Nitrogen (BUN)',
+      aliases: ['bun', 'blood urea nitrogen', 'blood urea'],
+      unit: 'mg/dL',
+      minRef: 7.0,
+      maxRef: 20.0,
+      refLabel: '7.0 - 20.0 mg/dL',
+      explanation: 'Measures nitrogenous waste from protein metabolism filtered by the kidneys.',
+      limitations: 'High-protein intake or dehydration can elevate BUN.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'Vitamin D (25-OH)',
+      aliases: ['vitamin d', '25-oh vitamin d', '25 hydroxy vitamin d'],
+      unit: 'ng/mL',
+      minRef: 30.0,
+      maxRef: 100.0,
+      refLabel: '30 - 100 ng/mL',
+      explanation: 'Fat-soluble vitamin supporting calcium balance and bone/immune wellness.',
+      limitations: 'Shows seasonal variation based on sun exposure.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'Vitamin B12',
+      aliases: ['vitamin b12', 'cobalamin', 'b12'],
+      unit: 'pg/mL',
+      minRef: 200.0,
+      maxRef: 900.0,
+      refLabel: '200 - 900 pg/mL',
+      explanation: 'Essential nutrient for red blood cell formation and nerve function.',
+      limitations: 'Recent supplementation elevates serum B12 transiently.',
+    ),
+    _BiomarkerRule(
+      canonicalName: 'Ferritin',
+      aliases: ['ferritin', 'serum ferritin'],
+      unit: 'ng/mL',
+      minRef: 20.0,
+      maxRef: 250.0,
+      refLabel: '20 - 250 ng/mL',
+      explanation: 'Primary iron-storage protein reflecting body iron reserves.',
+      limitations: 'Acts as an acute-phase reactant and can rise temporarily during inflammation.',
+    ),
   ];
 
-  /// Extracts readable text locally from TXT or basic PDF/binary streams.
+  /// Extracts readable text locally from TXT or uncompressed text PDFs without dumping raw binary gibberish.
   static String extractTextLocally(Uint8List bytes, String filename) {
     final lower = filename.toLowerCase();
     if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
-      return 'Image medical document ($filename, ${(bytes.length / 1024).toStringAsFixed(1)} KB) stored and processed locally on-device.';
+      return 'Image medical document ($filename, ${(bytes.length / 1024).toStringAsFixed(1)} KB). Connect to MediSync RAG Server with Gemini Vision OCR to extract values.';
     }
 
     final decoded = utf8.decode(bytes, allowMalformed: true);
     if (lower.endsWith('.pdf')) {
-      // Pull readable ASCII sequences from PDF text streams
-      final matches = RegExp(r'[A-Za-z0-9][A-Za-z0-9\s.,:/%()\-]{3,}').allMatches(decoded);
-      final lines = matches
-          .map((m) => m.group(0)!.trim())
-          .where((s) => s.length > 3 && !s.startsWith('obj') && !s.startsWith('endobj'))
-          .take(120)
-          .toList();
-      if (lines.isNotEmpty) {
-        return lines.join('\n');
+      final isCompressedOrBinaryPdf = decoded.contains('%PDF-') ||
+          decoded.contains('/FlateDecode') ||
+          decoded.contains('/ASCII85Decode') ||
+          decoded.contains('endobj');
+
+      if (isCompressedOrBinaryPdf) {
+        // Extract only readable literal strings inside PDF Tj operators if uncompressed text exists
+        final literalMatches = RegExp(r'\(([A-Za-z0-9][A-Za-z0-9\s.,:/%+\-]{3,80})\)').allMatches(decoded);
+        final pdfMetaNoise = RegExp(
+          r'^(anonymous|unspecified|ReportLab|Helvetica|WinAnsiEncoding|PDF|D:\d+|CreationDate|Producer)',
+          caseSensitive: false,
+        );
+        final cleanLines = literalMatches
+            .map((m) => m.group(1)!.trim())
+            .where((s) => s.length > 3 && !pdfMetaNoise.hasMatch(s) && RegExp(r'[A-Za-z]{2,}').hasMatch(s))
+            .take(80)
+            .toList();
+
+        if (cleanLines.isNotEmpty) {
+          return cleanLines.join('\n');
+        }
+        return 'Scanned or compressed PDF "$filename" (${(bytes.length / 1024).toStringAsFixed(1)} KB). Upload while connected to the MediSync RAG Server for full PDF & Vision OCR extraction.';
       }
-      return 'PDF document ($filename, ${(bytes.length / 1024).toStringAsFixed(1)} KB) stored locally on-device.';
+      return decoded.trim();
     }
 
     return decoded;
