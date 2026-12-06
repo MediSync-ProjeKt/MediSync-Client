@@ -198,6 +198,18 @@ class ApiService {
     return null;
   }
 
+  static Future<Map<String, dynamic>?> getAgentStatus() async {
+    try {
+      final res = await http.get(Uri.parse("$baseUrl/api/agent-status"));
+      if (res.statusCode == 200) {
+        return json.decode(res.body);
+      }
+    } catch (e) {
+      // Fallback
+    }
+    return null;
+  }
+
   static Future<Map<String, dynamic>?> askVoiceQuery(String queryText, {String? reportId}) async {
     try {
       final res = await http.post(

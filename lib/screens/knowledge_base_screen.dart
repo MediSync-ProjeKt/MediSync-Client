@@ -238,8 +238,11 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
     final name = p['canonical_name']?.toString() ?? 'Biomarker';
     final ref = p['standard_reference_interval']?.toString() ?? 'Varies by lab';
     final unit = p['unit']?.toString() ?? '';
-    final significance = (p['clinical_significance'] ?? p['description'] ?? '').toString();
+    final significance = (p['clinical_definition'] ?? p['clinical_significance'] ?? p['description'] ?? '').toString();
+    final elevated = (p['elevation_interpretation'] ?? '').toString();
+    final decreased = (p['decrease_interpretation'] ?? '').toString();
     final limitations = (p['biological_limitations'] ?? '').toString();
+    final discussion = (p['doctor_discussion_points'] ?? '').toString();
     final citation = (p['citation'] ?? '').toString();
 
     return AppCard(
@@ -285,11 +288,26 @@ class _KnowledgeBaseScreenState extends State<KnowledgeBaseScreen> {
             const SizedBox(height: 10),
             Text(significance, style: AppTypography.bodySmall),
           ],
+          if (elevated.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text("When Elevated: $elevated", style: AppTypography.caption),
+          ],
+          if (decreased.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text("When Decreased: $decreased", style: AppTypography.caption),
+          ],
           if (limitations.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
               "Biological Limitations: $limitations",
               style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+            ),
+          ],
+          if (discussion.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              "Doctor Discussion: $discussion",
+              style: AppTypography.caption.copyWith(color: AppColors.primaryDark),
             ),
           ],
           if (citation.isNotEmpty) ...[

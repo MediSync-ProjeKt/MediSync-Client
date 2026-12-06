@@ -651,13 +651,17 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
       _isChatLoading = true;
     });
 
-    // If grounding in an on-device report, append parameter context text only (never raw file)
+    // If grounding in an on-device report, append parameter/summary context text only (never raw file)
     String queryForRag = userMsg;
-    if (_selectedReport != null && _selectedReport!.isOnDeviceOnly && _selectedReport!.parameters.isNotEmpty) {
-      final summaryContext = _selectedReport!.parameters
-          .map((p) => "${p.name}: ${p.value} (${p.status}, ref ${p.referenceRange})")
-          .join("; ");
-      queryForRag = "$userMsg\\n[On-Device Report Context: $summaryContext]";
+    if (_selectedReport != null && _selectedReport!.isOnDeviceOnly) {
+      if (_selectedReport!.parameters.isNotEmpty) {
+        final summaryContext = _selectedReport!.parameters
+            .map((p) => "${p.name}: ${p.value} (${p.status}, ref ${p.referenceRange})")
+            .join("; ");
+        queryForRag = "$userMsg\n[On-Device Report Context: $summaryContext]";
+      } else if (_selectedReport!.summaryOverview.isNotEmpty) {
+        queryForRag = "$userMsg\n[On-Device Report Context: Summary: ${_selectedReport!.summaryOverview} (${_selectedReport!.filename})]";
+      }
     }
 
     final historyPayload = _chatHistory
@@ -1422,7 +1426,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               Expanded(
                 child: Text(
                   _selectedReport != null
-                      ? "RAG Grounded in: ${_selectedReport!.reportTitle} (${_selectedReport!.token})"
+                      ? "RAG Grounded in: ${_selectedReport!.reportTitle} (${_selectedReport!.filename})"
                       : "Medical Knowledge Base Active (ADLM / Tietz Clinical Standards)",
                   style: AppTypography.caption.copyWith(color: AppColors.primaryDark, fontWeight: FontWeight.w600),
                   overflow: TextOverflow.ellipsis,
@@ -1475,9 +1479,10 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    _promptChip("Explain my hemoglobin and RBC values", "What is my hemoglobin level and what does it mean?"),
-                    _promptChip("What does elevated TSH indicate?", "Why is my TSH level above standard reference range?"),
-                    _promptChip("Explain my kidney biomarkers", "Explain my serum creatinine and eGFR values"),
+                    _promptChip("Full Report Summary", "Summarize my entire medical report including all values and remarks."),
+                    _promptChip("Out-of-Range Levels", "Which levels are high or low in my report and what do they mean?"),
+                    _promptChip("Remarks & Notes", "What remarks, notes, or doctor comments are on my report?"),
+                    _promptChip("Questions for Doctor", "What questions should I ask my doctor about these results?"),
                     _promptChip("Which specialist should I visit?", "Which specialist doctor should I book an appointment with?"),
                   ],
                 ),
