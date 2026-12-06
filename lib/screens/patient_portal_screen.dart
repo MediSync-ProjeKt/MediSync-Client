@@ -748,6 +748,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     final res = await ApiService.sendChatMessage(
       message: queryForRag,
       reportId: (_selectedReport != null && !_selectedReport!.isOnDeviceOnly) ? _selectedReport!.id : null,
+      patientName: _patientNameCtrl.text.trim(),
       history: historyPayload,
     );
 

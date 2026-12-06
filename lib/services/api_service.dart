@@ -177,6 +177,7 @@ class ApiService {
   static Future<Map<String, dynamic>?> sendChatMessage({
     required String message,
     String? reportId,
+    String? patientName,
     List<Map<String, String>> history = const [],
   }) async {
     try {
@@ -186,6 +187,7 @@ class ApiService {
         body: json.encode({
           "message": message,
           "report_id": reportId,
+          if (patientName != null && patientName.trim().isNotEmpty) "patient_name": patientName.trim(),
           "history": history,
         }),
       );
