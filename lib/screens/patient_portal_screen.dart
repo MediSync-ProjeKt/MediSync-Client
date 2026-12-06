@@ -1831,6 +1831,47 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     }
   }
 
+  Future<void> _requestCancellation(Appointment appt) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Request Cancellation", style: AppTypography.h3),
+        content: Text(
+          "Request cancellation for your appointment with ${appt.doctorName} on ${appt.date} at ${appt.time}?",
+          style: AppTypography.bodySmall,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Keep")),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.critical),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text("Request Cancel"),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final ok = await ApiService.updateAppointmentStatus(appt.id, "Cancellation Requested");
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Cancellation requested. Waiting for doctor confirmation."),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+      if (mounted && appts != null) {
+        setState(() => _appointments = appts);
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Could not submit cancellation request."), backgroundColor: AppColors.critical),
+      );
+    }
+  }
+
   Future<void> _openBookAppointmentPage() async {
     await _refreshDoctorsList();
     if (_selectedDoctorId != null) {
@@ -2126,26 +2167,54 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                                 decoration: const InputDecoration(labelText: "Attached Medical Vault Token (Optional)"),
                               ),
                               const SizedBox(height: 16),
-                              ElevatedButton(
-                                onPressed: (!_isBooking && _selectedTime != null && _selectedDoctorId != null)
-                                    ? () async {
-                                        setPageState(() {});
-                                        await _bookAppointment();
-                                        if (ctx.mounted) {
-                                          setPageState(() {});
-                                          Navigator.pop(ctx);
-                                        }
-                                      }
-                                    : null,
-                                child: Center(
-                                  child: _isBooking
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                                        )
-                                      : const Text("Confirm Consultation Appointment"),
-                                ),
+                              Builder(
+                                builder: (_) {
+                                  final hasSameDayActive = _appointments.any((a) =>
+                                      a.doctorId == _selectedDoctorId &&
+                                      a.date == _selectedDate &&
+                                      a.status != 'Cancelled');
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (hasSameDayActive) ...[
+                                        Container(
+                                          padding: const EdgeInsets.all(12),
+                                          margin: const EdgeInsets.only(bottom: 12),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.warningLight,
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(color: AppColors.warningBorder),
+                                          ),
+                                          child: Text(
+                                            "You already have an active appointment with this doctor on $_selectedDate. Only one active appointment per doctor per day is allowed.",
+                                            style: AppTypography.caption.copyWith(color: AppColors.warning, fontWeight: FontWeight.w600),
+                                          ),
+                                        ),
+                                      ],
+                                      ElevatedButton(
+                                        onPressed: (!hasSameDayActive && !_isBooking && _selectedTime != null && _selectedDoctorId != null)
+                                            ? () async {
+                                                setPageState(() {});
+                                                await _bookAppointment();
+                                                if (ctx.mounted) {
+                                                  setPageState(() {});
+                                                  Navigator.pop(ctx);
+                                                }
+                                              }
+                                            : null,
+                                        child: Center(
+                                          child: _isBooking
+                                              ? const SizedBox(
+                                                  width: 18,
+                                                  height: 18,
+                                                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                                )
+                                              : const Text("Confirm Consultation Appointment"),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -2293,10 +2362,41 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                                 ],
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                              decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(8)),
-                              child: Text(a.status, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.primaryDark)),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: a.status == 'Cancelled'
+                                        ? AppColors.criticalLight
+                                        : (a.status == 'Cancellation Requested' ? AppColors.warningLight : AppColors.surfaceSecondary),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    a.status,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 11,
+                                      color: a.status == 'Cancelled'
+                                          ? AppColors.critical
+                                          : (a.status == 'Cancellation Requested' ? AppColors.warning : AppColors.primaryDark),
+                                    ),
+                                  ),
+                                ),
+                                if (a.status != 'Cancelled' && a.status != 'Completed' && a.status != 'Cancellation Requested') ...[
+                                  const SizedBox(height: 6),
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: AppColors.critical,
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    ),
+                                    onPressed: () => _requestCancellation(a),
+                                    child: const Text("Request Cancel", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                  ),
+                                ],
+                              ],
                             ),
                           ],
                         ),

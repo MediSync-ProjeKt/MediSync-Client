@@ -601,9 +601,12 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
               const SizedBox(height: 8),
               Text("Reason: \"${a.reason}\"", style: AppTypography.body),
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (a.reportToken != null) ...[
+                  if (a.reportToken != null)
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         visualDensity: VisualDensity.compact,
@@ -617,14 +620,16 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
                       icon: const Icon(Icons.document_scanner_outlined, size: 14),
                       label: Text("Open Pass (${a.reportToken})"),
                     ),
-                    const SizedBox(width: 8),
-                  ],
                   PopupMenuButton<String>(
                     onSelected: (val) => _updateStatus(a.id, val),
                     itemBuilder: (context) => [
                       const PopupMenuItem(value: "Confirmed", child: Text("Set Confirmed")),
                       const PopupMenuItem(value: "In Consultation", child: Text("Start Consultation")),
                       const PopupMenuItem(value: "Completed", child: Text("Mark Completed")),
+                      const PopupMenuItem(
+                        value: "Cancelled",
+                        child: Text("Cancel Appointment", style: TextStyle(color: AppColors.critical)),
+                      ),
                     ],
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -642,6 +647,21 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
                       ),
                     ),
                   ),
+                  if (a.status != 'Cancelled' && a.status != 'Completed')
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: AppColors.critical,
+                        side: const BorderSide(color: AppColors.criticalBorder),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      onPressed: () => _updateStatus(a.id, "Cancelled"),
+                      icon: const Icon(Icons.cancel_outlined, size: 14),
+                      label: Text(
+                        a.status == 'Cancellation Requested' ? "Approve Cancel" : "Cancel",
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                    ),
                 ],
               )
             ],
