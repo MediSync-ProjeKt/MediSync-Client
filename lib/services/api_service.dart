@@ -325,20 +325,22 @@ class ApiService {
     String? reportToken,
   }) async {
     try {
-      final res = await http.post(
-        Uri.parse("$baseUrl/api/appointments"),
-        headers: {"Content-Type": "application/json"},
-        body: json.encode({
-          "patient_name": patientName,
-          "patient_phone": patientPhone,
-          "doctor_id": doctorId,
-          "date": date,
-          "time": time,
-          "reason": reason,
-          "hospital_id": hospitalId,
-          "report_token": reportToken,
-        }),
-      );
+      final res = await http
+          .post(
+            Uri.parse("$baseUrl/api/appointments"),
+            headers: {"Content-Type": "application/json"},
+            body: json.encode({
+              "patient_name": patientName,
+              "patient_phone": patientPhone,
+              "doctor_id": doctorId,
+              "date": date,
+              "time": time,
+              "reason": reason,
+              "hospital_id": hospitalId,
+              "report_token": reportToken,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
       if (res.statusCode == 200) {
         return {"success": true};
       }
@@ -349,7 +351,7 @@ class ApiService {
     }
   }
 
-  static Future<List<Appointment>> getAppointments({String? doctorId, String? patientName, String? hospitalId}) async {
+  static Future<List<Appointment>?> getAppointmentsOrNull({String? doctorId, String? patientName, String? hospitalId}) async {
     try {
       String url = "$baseUrl/api/appointments";
       List<String> q = [];
@@ -358,15 +360,19 @@ class ApiService {
       if (hospitalId != null) q.add("hospital_id=$hospitalId");
       if (q.isNotEmpty) url += "?${q.join('&')}";
 
-      final res = await http.get(Uri.parse(url));
+      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 20));
       if (res.statusCode == 200) {
         final List<dynamic> list = json.decode(res.body);
         return list.map((a) => Appointment.fromJson(a)).toList();
       }
     } catch (e) {
-      // Fallback
+      // Return null on network error so UI preserves existing list
     }
-    return [];
+    return null;
+  }
+
+  static Future<List<Appointment>> getAppointments({String? doctorId, String? patientName, String? hospitalId}) async {
+    return (await getAppointmentsOrNull(doctorId: doctorId, patientName: patientName, hospitalId: hospitalId)) ?? [];
   }
 
   static Future<bool> updateAppointmentStatus(String apptId, String status) async {

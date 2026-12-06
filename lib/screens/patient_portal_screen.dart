@@ -87,6 +87,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
   bool _slotsAvailable = true;
   String? _slotsReason;
   bool _isLoadingSlots = false;
+  bool _isBooking = false;
   Timer? _slotPollTimer;
 
   // Hospital Layer 3
@@ -118,10 +119,9 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     _vaultSearchCtrl.addListener(() => setState(() {}));
     _docSearchCtrl.addListener(() => setState(() {}));
     _loadAllPatientData();
-    _slotPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (_currentIndex == 2 && _selectedDoctorId != null && mounted) {
+    _slotPollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (_currentIndex == 2 && _selectedDoctorId != null && mounted && !_isBooking) {
         _loadDoctorSlots(_selectedDoctorId!, _selectedDate, silent: true);
-        _refreshDoctorsList();
       }
     });
   }
@@ -152,10 +152,15 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
 
   Future<void> _refreshDoctorsList() async {
     final docs = await ApiService.getDoctors();
-    if (!mounted) return;
+    if (!mounted || docs.isEmpty) return;
+    final changed = docs.length != _doctors.length ||
+        docs.asMap().entries.any((e) =>
+            e.value.id != _doctors[e.key].id ||
+            e.value.availableTime != _doctors[e.key].availableTime);
+    if (!changed) return;
     setState(() {
       _doctors = docs;
-      if (docs.isNotEmpty && (_selectedDoctorId == null || !docs.any((d) => d.id == _selectedDoctorId))) {
+      if (_selectedDoctorId == null || !docs.any((d) => d.id == _selectedDoctorId)) {
         _selectedDoctorId = docs.first.id;
       }
     });
@@ -222,19 +227,35 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     if (!silent) setState(() => _isLoadingSlots = true);
     final res = await ApiService.getDoctorSlots(docId, date);
     if (!mounted) return;
+    if (res == null) {
+      if (!silent) setState(() => _isLoadingSlots = false);
+      return;
+    }
+
+    final newAvail = res['available'] == true;
+    final newReason = res['reason']?.toString();
+    final newSlots = (res['slots'] as List<dynamic>? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+
+    final slotsChanged = newAvail != _slotsAvailable ||
+        newReason != _slotsReason ||
+        newSlots.length != _doctorSlots.length ||
+        newSlots.asMap().entries.any((e) =>
+            e.value['time'] != _doctorSlots[e.key]['time'] ||
+            e.value['available'] != _doctorSlots[e.key]['available']);
+
+    if (!slotsChanged && silent) return;
+
     setState(() {
       _isLoadingSlots = false;
-      if (res != null) {
-        _slotsAvailable = res['available'] == true;
-        _slotsReason = res['reason']?.toString();
-        _doctorSlots = (res['slots'] as List<dynamic>? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
-        if (_selectedTime == null ||
-            !_doctorSlots.any((s) => s['time'] == _selectedTime && s['available'] == true)) {
-          final firstAvail = _doctorSlots.where((s) => s['available'] == true).toList();
-          _selectedTime = firstAvail.isNotEmpty ? firstAvail.first['time']?.toString() : null;
-        }
+      _slotsAvailable = newAvail;
+      _slotsReason = newReason;
+      _doctorSlots = newSlots;
+      if (_selectedTime == null ||
+          !_doctorSlots.any((s) => s['time'] == _selectedTime && s['available'] == true)) {
+        final firstAvail = _doctorSlots.where((s) => s['available'] == true).toList();
+        _selectedTime = firstAvail.isNotEmpty ? firstAvail.first['time']?.toString() : null;
       }
     });
   }
@@ -637,6 +658,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
   }
 
   Future<void> _bookAppointment() async {
+    if (_isBooking) return;
     if (_selectedDoctorId == null || _selectedTime == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Please select an available time slot first"), backgroundColor: AppColors.warning),
@@ -644,34 +666,56 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
       return;
     }
 
+    setState(() => _isBooking = true);
+    final bookedDoctorId = _selectedDoctorId!;
+    final bookedDate = _selectedDate;
+    final bookedTime = _selectedTime!;
+
     final result = await ApiService.bookAppointment(
       patientName: _patientNameCtrl.text.trim(),
       patientPhone: _phoneCtrl.text.trim(),
-      doctorId: _selectedDoctorId!,
-      date: _selectedDate,
-      time: _selectedTime!,
+      doctorId: bookedDoctorId,
+      date: bookedDate,
+      time: bookedTime,
       reason: _reasonCtrl.text.trim(),
       hospitalId: _pairedHospital?.id,
       reportToken: _tokenCtrl.text.trim().isNotEmpty ? _tokenCtrl.text.trim() : null,
     );
 
     if (!mounted) return;
+    setState(() => _isBooking = false);
+
     if (result['success'] == true) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Appointment confirmed! Slot reserved."), backgroundColor: AppColors.primary),
       );
-      final appts = await ApiService.getAppointments(patientName: _patientNameCtrl.text.trim());
-      if (!mounted) return;
-      setState(() => _appointments = appts);
+      final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+      if (mounted && appts != null) {
+        setState(() => _appointments = appts);
+      }
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result['detail']?.toString() ?? "Slot is no longer available"),
-          backgroundColor: AppColors.critical,
-        ),
-      );
+      // Check if booking actually succeeded despite transient timeout
+      final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+      final confirmedOnServer = appts != null &&
+          appts.any((a) => a.doctorId == bookedDoctorId && a.date == bookedDate && a.time == bookedTime);
+      if (mounted && appts != null) {
+        setState(() => _appointments = appts);
+      }
+      if (!mounted) return;
+      if (confirmedOnServer) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Appointment confirmed! Slot reserved."), backgroundColor: AppColors.primary),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result['detail']?.toString() ?? "Slot is no longer available"),
+            backgroundColor: AppColors.critical,
+          ),
+        );
+      }
     }
-    await _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
+    await _loadDoctorSlots(bookedDoctorId, bookedDate);
   }
 
   Future<void> _sendChatMessage(String text) async {
@@ -2035,8 +2079,16 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                 ),
                 const SizedBox(height: 16),
                 ElevatedButton(
-                  onPressed: (_selectedTime != null && _selectedDoctorId != null) ? _bookAppointment : null,
-                  child: const Center(child: Text("Confirm Consultation Appointment")),
+                  onPressed: (!_isBooking && _selectedTime != null && _selectedDoctorId != null) ? _bookAppointment : null,
+                  child: Center(
+                    child: _isBooking
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                          )
+                        : const Text("Confirm Consultation Appointment"),
+                  ),
                 ),
               ],
             ),

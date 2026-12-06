@@ -47,6 +47,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   final List<String> _allWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   Timer? _queuePollTimer;
   String? _resolvedDoctorId;
+  bool _isRefreshingQueue = false;
 
   String get _activeDoctorId =>
       _resolvedDoctorId ?? ApiService.currentUser?.doctorId ?? "doc_1";
@@ -61,11 +62,27 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
       _tokenCtrl.text = widget.initialReport!.token;
     }
     _loadDoctorData();
-    _queuePollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _queuePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (mounted && _currentIndex == 1) {
-        _loadDoctorData();
+        _refreshQueueOnly();
       }
     });
+  }
+
+  Future<void> _refreshQueueOnly() async {
+    if (_isRefreshingQueue) return;
+    _isRefreshingQueue = true;
+    final appts = await ApiService.getAppointmentsOrNull(doctorId: _activeDoctorId);
+    _isRefreshingQueue = false;
+    if (!mounted || appts == null) return;
+
+    final changed = appts.length != _doctorAppointments.length ||
+        appts.asMap().entries.any((e) =>
+            e.value.id != _doctorAppointments[e.key].id ||
+            e.value.status != _doctorAppointments[e.key].status);
+    if (changed) {
+      setState(() => _doctorAppointments = appts);
+    }
   }
 
   @override
@@ -114,7 +131,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
     if (docId.isEmpty) docId = "doc_1";
     _resolvedDoctorId = docId;
 
-    final appts = await ApiService.getAppointments(doctorId: docId);
+    final appts = await ApiService.getAppointmentsOrNull(doctorId: docId);
     final pairs = await ApiService.getPairings(doctorId: docId);
 
     if (!mounted) return;
@@ -127,7 +144,9 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
           ..clear()
           ..addAll(currentDoc.offDates);
       }
-      _doctorAppointments = appts;
+      if (appts != null) {
+        _doctorAppointments = appts;
+      }
       _pairedPatients = pairs;
     });
   }
