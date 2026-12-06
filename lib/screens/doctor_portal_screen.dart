@@ -39,9 +39,13 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
   Doctor? _currentDoctor;
   List<String> _availableDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
   String _availableTime = "09:00 AM - 04:00 PM";
-  final List<String> _offDates = ["2026-11-29", "2026-12-05"];
+  final List<String> _offDates = [];
   final _newOffDateCtrl = TextEditingController();
+  final _slotDateCtrl = TextEditingController();
+  final _slotTimeCtrl = TextEditingController();
   bool _isSavingSchedule = false;
+  List<Map<String, String>> _blockedSlots = [];
+  bool _isLoadingBlockedSlots = false;
 
   final List<String> _allWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -73,28 +77,63 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
     _notesCtrl.dispose();
     _prescriptionCtrl.dispose();
     _newOffDateCtrl.dispose();
+    _slotDateCtrl.dispose();
+    _slotTimeCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _loadDoctorData() async {
+    final user = ApiService.currentUser;
     final docs = await ApiService.getDoctors();
-    final appts = await ApiService.getAppointments(doctorId: "doc_1");
-    final pairs = await ApiService.getPairings(doctorId: "doc_1");
-
     Doctor? currentDoc;
-    if (docs.isNotEmpty) {
-      currentDoc = docs.firstWhere((d) => d.id == "doc_1", orElse: () => docs.first);
+    final signedInDoctorId = user?.doctorId;
+    if (signedInDoctorId != null && signedInDoctorId.isNotEmpty) {
+      for (final d in docs) { if (d.id == signedInDoctorId) { currentDoc = d; break; } }
     }
-
+    if (currentDoc == null && user != null) {
+      for (final d in docs) { if (d.email.toLowerCase() == user.email.toLowerCase()) { currentDoc = d; break; } }
+    }
+    if (currentDoc == null && user?.role == 'doctor' && docs.isNotEmpty) {
+      // Do not silently attach a doctor account to another doctor's records.
+      currentDoc = null;
+    }
+    final docId = currentDoc?.id;
+    final appts = docId == null ? <Appointment>[] : await ApiService.getAppointments(doctorId: docId);
+    final pairs = docId == null ? <Pairing>[] : await ApiService.getPairings(doctorId: docId);
+    if (!mounted) return;
+    final loadedDoctor = currentDoc;
     setState(() {
-      _currentDoctor = currentDoc;
-      if (currentDoc != null) {
-        _availableDays = List.from(currentDoc.availableDays);
-        _availableTime = currentDoc.availableTime;
-        _offDates.addAll(currentDoc.offDates.where((d) => !_offDates.contains(d)));
+      _currentDoctor = loadedDoctor;
+      if (loadedDoctor != null) {
+        _docNameCtrl.text = loadedDoctor.name;
+        _availableDays = List.from(loadedDoctor.availableDays);
+        _availableTime = loadedDoctor.availableTime;
+        _offDates
+          ..clear()
+          ..addAll(loadedDoctor.offDates);
       }
       _doctorAppointments = appts;
       _pairedPatients = pairs;
+    });
+    if (docId != null) {
+      await _loadBlockedSlots();
+    } else if (mounted) {
+      setState(() => _blockedSlots = []);
+    }
+  }
+
+  Future<void> _loadBlockedSlots() async {
+    final docId = _currentDoctor?.id;
+    if (docId == null) {
+      if (mounted) setState(() => _blockedSlots = []);
+      return;
+    }
+    if (mounted) setState(() => _isLoadingBlockedSlots = true);
+    final slots = await ApiService.getDoctorBlockedSlots(docId);
+    if (!mounted) return;
+    setState(() {
+      _blockedSlots = slots;
+      _isLoadingBlockedSlots = false;
     });
   }
 
@@ -154,8 +193,14 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
 
   Future<void> _saveSchedule() async {
     setState(() => _isSavingSchedule = true);
+    final docId = _currentDoctor?.id;
+    if (docId == null) {
+      setState(() => _isSavingSchedule = false);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("No doctor profile is linked to this login.")));
+      return;
+    }
     final success = await ApiService.updateDoctorSchedule(
-      "doc_1",
+      docId,
       availableDays: _availableDays,
       availableTime: _availableTime,
       offDates: _offDates,
@@ -169,9 +214,29 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Updated local schedule configuration"), backgroundColor: AppColors.primary),
+        const SnackBar(content: Text("Schedule was not saved. Check the connection and try again."), backgroundColor: AppColors.critical),
       );
     }
+  }
+
+  Future<void> _setSlotBlocked(bool blocked) async {
+    final docId = _currentDoctor?.id;
+    final date = _slotDateCtrl.text.trim();
+    final time = _slotTimeCtrl.text.trim();
+    if (docId == null || date.isEmpty || time.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Enter a date (YYYY-MM-DD) and time (e.g. 10:30 AM).")));
+      return;
+    }
+    final ok = await ApiService.setDoctorSlotBlocked(docId, date, time, blocked);
+    if (!mounted) return;
+    if (ok) {
+      await _loadBlockedSlots();
+      if (!mounted) return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(ok ? (blocked ? "Time slot blocked." : "Time slot unblocked.") : "Could not update this slot. It may already be booked."),
+      backgroundColor: ok ? AppColors.primary : AppColors.critical,
+    ));
   }
 
   void _toggleDay(String day) {
@@ -630,6 +695,150 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with SingleTick
                   ),
                   onChanged: (val) => _availableTime = val,
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          AppCard(
+            variant: CardVariant.standard,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text("Individual Time Slot Controls", style: AppTypography.h3),
+                const SizedBox(height: 6),
+                const Text("Block a specific time without taking the entire day off. Booked appointments cannot be blocked.", style: AppTypography.bodySmall),
+                const SizedBox(height: 12),
+                TextField(controller: _slotDateCtrl, decoration: const InputDecoration(labelText: "Date (YYYY-MM-DD)")),
+                const SizedBox(height: 8),
+                TextField(controller: _slotTimeCtrl, decoration: const InputDecoration(labelText: "Time (e.g. 10:30 AM)")),
+                const SizedBox(height: 12),
+                Wrap(spacing: 10, children: [
+                  OutlinedButton.icon(onPressed: () => _setSlotBlocked(true), icon: const Icon(Icons.block), label: const Text("Block slot")),
+                  OutlinedButton.icon(onPressed: () => _setSlotBlocked(false), icon: const Icon(Icons.lock_open), label: const Text("Unblock slot")),
+                ]),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Persisted list of individually blocked appointment slots.
+          AppCard(
+            variant: CardVariant.standard,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.event_busy_outlined, color: AppColors.critical, size: 22),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text("Blocked Appointment Slots", style: AppTypography.h3),
+                    ),
+                    if (!_isLoadingBlockedSlots)
+                      Text(
+                        "${_blockedSlots.length}",
+                        style: AppTypography.bodySmall.copyWith(
+                          color: AppColors.textSecondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    IconButton(
+                      tooltip: "Refresh blocked slots",
+                      onPressed: _isLoadingBlockedSlots ? null : _loadBlockedSlots,
+                      icon: const Icon(Icons.refresh),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  "These individual time slots are unavailable for patient bookings. Unblock a slot to make it bookable again, subject to your working schedule.",
+                  style: AppTypography.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                if (_isLoadingBlockedSlots)
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: CircularProgressIndicator(),
+                    ),
+                  )
+                else if (_blockedSlots.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Text(
+                      "No individually blocked slots.",
+                      style: AppTypography.bodySmall,
+                    ),
+                  )
+                else
+                  ..._blockedSlots.map((slot) {
+                    final date = slot["date"] ?? "";
+                    final time = slot["time"] ?? "";
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.block, color: AppColors.critical, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(date, style: AppTypography.bodyMedium),
+                                  const SizedBox(height: 2),
+                                  Text(time, style: AppTypography.bodySmall),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final confirmed = await showDialog<bool>(
+                                  context: context,
+                                  builder: (dialogContext) => AlertDialog(
+                                    title: const Text("Unblock this slot?"),
+                                    content: Text("Make $time on $date available again, if it falls within your working schedule?"),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(dialogContext, false),
+                                        child: const Text("Keep blocked"),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () => Navigator.pop(dialogContext, true),
+                                        child: const Text("Unblock"),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (confirmed == true && mounted) {
+                                  _slotDateCtrl.text = date;
+                                  _slotTimeCtrl.text = time;
+                                  await _setSlotBlocked(false);
+                                }
+                              },
+                              icon: const Icon(Icons.lock_open, size: 16),
+                              label: const Text("Unblock"),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
               ],
             ),
           ),

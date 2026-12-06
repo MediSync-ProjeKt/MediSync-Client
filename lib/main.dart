@@ -445,13 +445,12 @@ class _AppFrame extends StatelessWidget {
   }) {
     return Container(
       margin: const EdgeInsets.only(bottom: 4),
-      decoration: BoxDecoration(
+      child: Material(
         color: selected ? AppColors.surfaceSecondary.withValues(alpha: 0.6) : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
-      ),
-      child: ListTile(
-        dense: true,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        child: ListTile(
+          dense: true,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         leading: Icon(icon, size: 20, color: selected ? AppColors.primaryDark : AppColors.textSecondary),
         title: Text(
           label,
@@ -460,7 +459,8 @@ class _AppFrame extends StatelessWidget {
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),
         ),
-        onTap: onTap,
+          onTap: onTap,
+        ),
       ),
     );
   }

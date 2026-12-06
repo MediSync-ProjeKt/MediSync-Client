@@ -6,6 +6,8 @@ import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import '../models/report_model.dart';
 import '../services/api_service.dart';
+import '../models/doctor_directory_model.dart';
+import '../services/doctor_directory_service.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/clinical_disclaimer.dart';
 import '../shared/widgets/health_trend_chart.dart';
@@ -65,6 +67,14 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   // Doctors & Appointments
   List<Doctor> _doctors = [];
   List<Pairing> _pairings = [];
+  // Doctor Directory
+  late final DoctorDirectoryService _doctorDirectoryService;
+  List<DoctorDirectoryProfile> _directorySearchResults = [];
+  bool _isSearchingDirectory = false;
+  bool _hasSearchedDirectory = false;
+  String? _directorySearchError;
+  String _selectedDirectorySpecialty = 'All Specialties';
+  String _selectedDirectoryHospital = 'All Hospitals';
   List<Appointment> _appointments = [];
   String? _selectedDoctorId;
   final _patientNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Sarah Connor");
@@ -73,12 +83,27 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   );
   final _reasonCtrl = TextEditingController(text: "Cardiovascular and metabolic review");
   final _tokenCtrl = TextEditingController();
-  final String _selectedDate = "2026-11-28";
-  final String _selectedTime = "10:30 AM";
+  DateTime _selectedDate = DateTime.now().add(const Duration(days: 1));
+  String? _selectedTime;
+  List<String> _availableSlots = [];
+  bool _isLoadingSlots = false;
+  final _doctorSearchCtrl = TextEditingController();
+  String _selectedSpecialty = 'All';
 
   // Hospital Layer 3
   List<HospitalPairing> _hospitalPairings = [];
   Hospital? _pairedHospital;
+  // Only doctors with an active patient pairing.
+  List<Doctor> get _pairedDoctors {
+    final activeDoctorIds = _pairings
+        .where((pairing) => pairing.status.toLowerCase() == 'active')
+        .map((pairing) => pairing.doctorId)
+        .toSet();
+
+    return _doctors
+        .where((doctor) => activeDoctorIds.contains(doctor.id))
+        .toList();
+  }
 
   // AI Chat & Voice
   final _chatMsgCtrl = TextEditingController();
@@ -91,7 +116,16 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     super.initState();
     _tabController = TabController(length: 4, vsync: this, initialIndex: widget.initialTabIndex);
     _vaultSearchCtrl.addListener(() => setState(() {}));
+    _doctorDirectoryService = DoctorDirectoryService(
+      baseUrl: ApiService.baseUrl,
+      sessionToken: ApiService.sessionToken ?? '',
+    );
     _loadAllPatientData();
+  }
+
+  bool _selectedDoctorIdIsPaired(Set<String> pairedDoctorIds) {
+    return _selectedDoctorId != null &&
+        pairedDoctorIds.contains(_selectedDoctorId);
   }
 
   @override
@@ -111,7 +145,9 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     _phoneCtrl.dispose();
     _reasonCtrl.dispose();
     _tokenCtrl.dispose();
+    _doctorSearchCtrl.dispose();
     _chatMsgCtrl.dispose();
+    _doctorDirectoryService.close();
     super.dispose();
   }
 
@@ -149,9 +185,20 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
         }
       }
 
-      if (docs.isNotEmpty && _selectedDoctorId == null) {
-        _selectedDoctorId = docs.first.id;
+      final activePairedDoctorIds = pairs
+          .where((pairing) => pairing.status.toLowerCase() == 'active')
+          .map((pairing) => pairing.doctorId)
+          .toSet();
+
+      final pairedDoctorList = docs
+          .where((doctor) => activePairedDoctorIds.contains(doctor.id))
+          .toList();
+
+      if (!_selectedDoctorIdIsPaired(activePairedDoctorIds)) {
+        _selectedDoctorId =
+            pairedDoctorList.isNotEmpty ? pairedDoctorList.first.id : null;
       }
+
       _isLoadingReports = false;
     });
   }
@@ -267,6 +314,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
         _pairings = pairs;
         _selectedDoctorId = doc.id;
       });
+      await _loadAvailableSlots();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -277,14 +325,514 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
     }
   }
 
+  Future<void> _unpairWithDoctor(Doctor doc) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Unpair Doctor"),
+        content: Text("Are you sure you want to unpair from ${doc.name}?"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("Unpair"),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final pairs = await ApiService.getPairings(
+      patientName: _patientNameCtrl.text.trim(),
+    );
+
+    Pairing? pairingToRemove;
+
+    for (final pairing in pairs) {
+      if (pairing.doctorId == doc.id &&
+          pairing.status.toLowerCase() == "active") {
+        pairingToRemove = pairing;
+        break;
+      }
+    }
+
+    if (pairingToRemove == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Active pairing not found")),
+      );
+      return;
+    }
+
+    final success = await ApiService.unpairDoctor(pairingToRemove.id);
+
+    if (!mounted) return;
+
+    if (success) {
+      final updatedPairs = await ApiService.getPairings(
+        patientName: _patientNameCtrl.text.trim(),
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _pairings = updatedPairs;
+        if (_selectedDoctorId == doc.id) {
+          _selectedDoctorId = null;
+        }
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Unpaired from ${doc.name}")),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Could not unpair. Please try again.")),
+      );
+    }
+  }
+
+  Future<void> _searchDirectoryDoctors() async {
+    final query = _doctorSearchCtrl.text.trim();
+    final hasSpecialtyFilter =
+        _selectedDirectorySpecialty != 'All Specialties';
+    final hasHospitalFilter =
+        _selectedDirectoryHospital != 'All Hospitals';
+
+    if (query.isEmpty && !hasSpecialtyFilter && !hasHospitalFilter) {
+      setState(() {
+        _directorySearchResults = [];
+        _hasSearchedDirectory = false;
+        _directorySearchError = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _isSearchingDirectory = true;
+      _hasSearchedDirectory = true;
+      _directorySearchError = null;
+    });
+
+    try {
+      final results = await _doctorDirectoryService.searchDoctors(
+        query: query,
+        specialty: _selectedDirectorySpecialty == 'All Specialties'
+            ? null
+            : _selectedDirectorySpecialty,
+        hospitalId: _selectedDirectoryHospital == 'All Hospitals'
+            ? null
+            : const {
+                'MediSync Metro Health City': 'hosp_1',
+                'Apex University Medical Center': 'hosp_2',
+              }[_selectedDirectoryHospital],
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _directorySearchResults = results;
+        _isSearchingDirectory = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() {
+        _directorySearchResults = [];
+        _isSearchingDirectory = false;
+        _directorySearchError =
+            error.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+  
+Widget _buildDoctorDirectoryCard() {
+  const specialties = [
+    'All Specialties',
+    'Cardiology',
+    'Dermatology',
+    'Endocrinology',
+    'ENT',
+    'Gastroenterology',
+    'General Surgery',
+    'Gynecology',
+    'Nephrology',
+    'Neurology',
+    'Neurosurgery',
+    'Oncology',
+    'Ophthalmology',
+    'Orthopedics',
+    'Pediatrics',
+    'Plastic Surgery',
+    'Psychiatry',
+    'Urology',
+  ];
+
+  const hospitals = {
+    'All Hospitals': null,
+    'MediSync Metro Health City': 'hosp_1',
+    'Apex University Medical Center': 'hosp_2',
+  };
+
+  final pairedDoctors = _doctors.where((doctor) {
+    return _pairings.any(
+      (pairing) =>
+          pairing.doctorId == doctor.id &&
+          pairing.status.toLowerCase() == 'active',
+    );
+  }).toList();
+
+  Widget searchControls(bool compact) {
+    final searchField = TextField(
+      controller: _doctorSearchCtrl,
+      decoration: InputDecoration(
+        hintText: 'Search doctors or specialties',
+        prefixIcon: const Icon(Icons.search),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
+
+    final specialtyField = DropdownButtonFormField<String>(
+      initialValue: _selectedDirectorySpecialty,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        border: OutlineInputBorder(),
+      ),
+      items: specialties.map((value) {
+        return DropdownMenuItem(
+          value: value,
+          child: Text(value, overflow: TextOverflow.ellipsis),
+        );
+      }).toList(),
+      onChanged: (value) {
+        setState(() {
+          _selectedDirectorySpecialty = value ?? 'All Specialties';
+        });
+      },
+    );
+
+    final hospitalField = DropdownButtonFormField<String>(
+      initialValue: _selectedDirectoryHospital,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        border: OutlineInputBorder(),
+      ),
+      items: hospitals.keys.map((value) {
+        return DropdownMenuItem(
+          value: value,
+          child: Text(value, overflow: TextOverflow.ellipsis),
+        );
+      }).toList(),
+      onChanged: (value) {
+        setState(() {
+          _selectedDirectoryHospital = value ?? 'All Hospitals';
+        });
+      },
+    );
+
+    final searchButton = SizedBox(
+      height: 56,
+      child: ElevatedButton.icon(
+        onPressed:
+            _isSearchingDirectory ? null : _searchDirectoryDoctors,
+        icon: _isSearchingDirectory
+            ? const SizedBox(
+                height: 18,
+                width: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              )
+            : const Icon(Icons.search),
+        label: const Text('Search'),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppColors.primary,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      ),
+    );
+
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          searchField,
+          const SizedBox(height: 10),
+          specialtyField,
+          const SizedBox(height: 10),
+          hospitalField,
+          const SizedBox(height: 10),
+          searchButton,
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(flex: 3, child: searchField),
+        const SizedBox(width: 16),
+        Expanded(flex: 1, child: specialtyField),
+        const SizedBox(width: 16),
+        Expanded(flex: 1, child: hospitalField),
+        const SizedBox(width: 16),
+        searchButton,
+      ],
+    );
+  }
+
+  return AppCard(
+    variant: CardVariant.standard,
+    padding: const EdgeInsets.all(28),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 850;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.medical_services_outlined,
+                  color: AppColors.primary,
+                  size: 38,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Clinical Specialists',
+                        style: AppTypography.h2,
+                      ),
+                      const SizedBox(height: 5),
+                      const Text(
+                        'Search for doctors or specialists to find and pair '
+                        'with a clinical specialist for ongoing care.',
+                        style: AppTypography.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 36),
+
+            searchControls(compact),
+
+            if (_directorySearchError != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _directorySearchError!,
+                style: const TextStyle(color: AppColors.critical),
+              ),
+            ],
+
+            if (_hasSearchedDirectory) ...[
+              const SizedBox(height: 22),
+              Text('Search Results', style: AppTypography.h3),
+              const SizedBox(height: 12),
+
+              if (_isSearchingDirectory)
+                const Center(child: CircularProgressIndicator())
+              else if (_directorySearchResults.isEmpty)
+                const Text(
+                  'No specialists found. Try another name or specialty.',
+                  style: AppTypography.bodySmall,
+                )
+              else
+                ..._directorySearchResults.map((profile) {
+                  final matchingDoctor = _doctors
+                      .where((doctor) => doctor.id == profile.id)
+                      .firstOrNull;
+
+                  final isPaired = pairedDoctors.any(
+                    (doctor) => doctor.id == profile.id,
+                  );
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: AppColors.border),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.medical_services_outlined,
+                          color: AppColors.primary,
+                          size: 28,
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                profile.name,
+                                style: AppTypography.bodyMedium,
+                              ),
+                              Text(
+                                '${profile.specialty} • ${profile.qualification}',
+                                style: AppTypography.bodySmall,
+                              ),
+                              Text(
+                                profile.hospital,
+                                style: AppTypography.caption,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isPaired)
+                          const Text('Paired')
+                        else if (profile.canPair &&
+                            matchingDoctor != null)
+                          OutlinedButton(
+                            onPressed: () =>
+                                _pairWithDoctor(matchingDoctor),
+                            child: const Text('Pair'),
+                          )
+                        else
+                          const Text(
+                            'Not yet connected',
+                            style: AppTypography.caption,
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
+
+            const SizedBox(height: 30),
+            const Divider(),
+            const SizedBox(height: 30),
+
+            Row(
+              children: [
+                const Icon(
+                  Icons.link,
+                  color: AppColors.primary,
+                  size: 32,
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  'Paired Clinical Specialists',
+                  style: AppTypography.h2,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Doctors who can access your Centralized Medical Vault.',
+              style: AppTypography.bodyMedium,
+            ),
+            const SizedBox(height: 28),
+
+            if (pairedDoctors.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 32,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceTinted,
+                  border: Border.all(
+                    color: AppColors.surfaceSecondary,
+                  ),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.person_search_outlined,
+                      size: 64,
+                      color: AppColors.primaryDark,
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'No paired clinical Specialists yet',
+                      style: AppTypography.h3,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Search for a doctor above and click “Pair” '
+                      'to add them to your care team.',
+                      style: AppTypography.bodyMedium,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              )
+            else
+              ...pairedDoctors.map((doctor) {
+                return ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  leading: const Icon(
+                    Icons.medical_services_outlined,
+                    color: AppColors.primary,
+                    size: 28,
+                  ),
+                  title: Text(doctor.name),
+                  subtitle: Text(
+                    '${doctor.specialty} • ${doctor.hospital}',
+                  ),
+                  trailing: OutlinedButton(
+                    onPressed: () => _unpairWithDoctor(doctor),
+                    child: const Text('Unpair'),
+                  ),
+                );
+              }),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+
+         
+
+  String get _bookingDateString => "${_selectedDate.year.toString().padLeft(4, '0')}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}";
+
+  Future<void> _loadAvailableSlots() async {
+    if (_selectedDoctorId == null) {
+      setState(() { _availableSlots = []; _selectedTime = null; });
+      return;
+    }
+    setState(() { _isLoadingSlots = true; _selectedTime = null; });
+    final slots = await ApiService.getDoctorAvailability(_selectedDoctorId!, _bookingDateString);
+    if (!mounted) return;
+    setState(() { _availableSlots = slots; _isLoadingSlots = false; });
+  }
+
   Future<void> _bookAppointment() async {
-    if (_selectedDoctorId == null) return;
+    if (_selectedDoctorId == null || _selectedTime == null || _reasonCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Choose a doctor, date, available time and consultation reason.")));
+      return;
+    }
     final success = await ApiService.bookAppointment(
       patientName: _patientNameCtrl.text.trim(),
       patientPhone: _phoneCtrl.text.trim(),
       doctorId: _selectedDoctorId!,
-      date: _selectedDate,
-      time: _selectedTime,
+      date: _bookingDateString,
+      time: _selectedTime ?? '',
       reason: _reasonCtrl.text.trim(),
       hospitalId: _pairedHospital?.id,
       reportToken: _tokenCtrl.text.trim().isNotEmpty ? _tokenCtrl.text.trim() : null,
@@ -297,6 +845,23 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       );
       final appts = await ApiService.getAppointments(patientName: _patientNameCtrl.text.trim());
       setState(() => _appointments = appts);
+      await _loadAvailableSlots();
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("That slot is no longer available. Please choose another time.")));
+      await _loadAvailableSlots();
+    }
+  }
+
+  Future<void> _cancelAppointment(Appointment appointment) async {
+    final ok = await ApiService.updateAppointmentStatus(appointment.id, 'Cancelled');
+    if (!mounted) return;
+    if (ok) {
+      final updated = await ApiService.getAppointments(patientName: _patientNameCtrl.text.trim());
+      setState(() => _appointments = updated);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Appointment cancelled.")));
+      await _loadAvailableSlots();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Unable to cancel this appointment.")));
     }
   }
 
@@ -1382,77 +1947,8 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Paired Physicians Section
-          AppCard(
-            variant: CardVariant.standard,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.handshake_outlined, color: AppColors.primary, size: 20),
-                    SizedBox(width: 8),
-                    Text("Paired Clinical Specialists", style: AppTypography.h3),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                const Text("Physicians with access to your Centralized Medical Vault:", style: AppTypography.bodySmall),
-                const SizedBox(height: 14),
-                ..._doctors.map((doc) {
-                  final isPaired = _pairings.any((p) => p.doctorId == doc.id);
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isPaired ? AppColors.surfaceSecondary.withValues(alpha: 0.3) : AppColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: isPaired ? AppColors.primary : AppColors.border, width: 1),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceSecondary,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Icon(Icons.medical_services_outlined, color: AppColors.primaryDark, size: 20),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(doc.name, style: AppTypography.bodyMedium),
-                              Text("${doc.specialty} • ${doc.qualification}", style: AppTypography.bodySmall),
-                              Text(doc.hospital, style: AppTypography.caption.copyWith(fontSize: 10)),
-                            ],
-                          ),
-                        ),
-                        if (isPaired)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
-                            child: const Text("Paired ✓", style: TextStyle(color: AppColors.primaryDark, fontSize: 11, fontWeight: FontWeight.bold)),
-                          )
-                        else
-                          OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            ),
-                            onPressed: () => _pairWithDoctor(doc),
-                            child: const Text("Pair"),
-                          )
-                      ],
-                    ),
-                  );
-                }),
-              ],
-            ),
-          ),
+          // Clinical Specialists Directory
+          _buildDoctorDirectoryCard(),
           const SizedBox(height: 16),
 
           // Booking Form
@@ -1471,13 +1967,61 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue: _selectedDoctorId,
+                  initialValue: _pairedDoctors.any((d) => d.id == _selectedDoctorId)
+                      ? _selectedDoctorId
+                      : null,
                   decoration: const InputDecoration(labelText: "Attending Physician"),
-                  items: _doctors
-                      .map((d) => DropdownMenuItem(value: d.id, child: Text("${d.name} (${d.specialty})")))
+                  hint: const Text("Pair with a doctor to schedule a consultation"),
+                  items: _pairedDoctors
+                      .map((d) => DropdownMenuItem(
+                            value: d.id,
+                            child: Text("${d.name} (${d.specialty})"),
+                          ))
                       .toList(),
-                  onChanged: (val) => setState(() => _selectedDoctorId = val),
+                  onChanged: _pairedDoctors.isEmpty
+                      ? null
+                      : (val) {
+                          setState(() => _selectedDoctorId = val);
+                          _loadAvailableSlots();
+                        },
                 ),
+                
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.calendar_today_outlined),
+                  label: Text("Appointment date: $_bookingDateString"),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: _selectedDate.isBefore(DateTime.now()) ? DateTime.now() : _selectedDate,
+                      firstDate: DateTime.now(),
+                      lastDate: DateTime.now().add(const Duration(days: 180)),
+                    );
+                    if (picked != null) {
+                      setState(() => _selectedDate = picked);
+                      await _loadAvailableSlots();
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+                if (_isLoadingSlots)
+                  const LinearProgressIndicator()
+                else
+                  DropdownButtonFormField<String>(
+                    value: _selectedTime,
+                    decoration: const InputDecoration(labelText: "Available appointment time"),
+                    items: _availableSlots.map((slot) => DropdownMenuItem(value: slot, child: Text(slot))).toList(),
+                    onChanged: _availableSlots.isEmpty ? null : (v) => setState(() => _selectedTime = v),
+                    hint: Text(
+                      _selectedDoctorId == null
+                          ? "Select a doctor first"
+                          : _isLoadingSlots
+                              ? "Loading available times..."
+                              : _availableSlots.isEmpty
+                                  ? "No available slots for this date"
+                                  : "Select an appointment time",
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _reasonCtrl,
@@ -1490,7 +2034,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                 ),
                 const SizedBox(height: 16),
                 ElevatedButton(
-                  onPressed: _bookAppointment,
+                  onPressed: _selectedTime == null ? null : _bookAppointment,
                   child: const Center(child: Text("Confirm Consultation Appointment")),
                 ),
               ],
@@ -1529,10 +2073,17 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
                                 if (a.reportToken != null) Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
                               ],
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
-                              child: Text(a.status, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.primaryDark)),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(color: AppColors.surfaceSecondary, borderRadius: BorderRadius.circular(6)),
+                                  child: Text(a.status, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.primaryDark)),
+                                ),
+                                if (!['Cancelled', 'Completed', 'Rejected'].contains(a.status))
+                                  TextButton(onPressed: () => _cancelAppointment(a), child: const Text("Cancel")),
+                              ],
                             ),
                           ],
                         ),

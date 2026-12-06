@@ -169,6 +169,7 @@ class Doctor {
   final String hospital;
   final String hospitalId;
   final String avatar;
+  final String email;
   final List<String> availableDays;
   final String availableTime;
   final List<String> offDates;
@@ -181,6 +182,7 @@ class Doctor {
     required this.hospital,
     this.hospitalId = 'hosp_1',
     required this.avatar,
+    this.email = '',
     this.availableDays = const ['Mon', 'Wed', 'Fri'],
     this.availableTime = '09:00 AM - 04:00 PM',
     this.offDates = const [],
@@ -195,6 +197,7 @@ class Doctor {
       hospital: json['hospital'] ?? '',
       hospitalId: json['hospital_id'] ?? 'hosp_1',
       avatar: json['avatar'] ?? '',
+      email: json['email'] ?? '',
       availableDays: (json['available_days'] as List<dynamic>? ?? ['Mon', 'Wed', 'Fri']).map((e) => e.toString()).toList(),
       availableTime: json['available_time'] ?? '09:00 AM - 04:00 PM',
       offDates: (json['off_dates'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
