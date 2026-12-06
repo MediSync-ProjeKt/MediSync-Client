@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
@@ -44,8 +45,11 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   bool _isSavingSchedule = false;
 
   final List<String> _allWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  Timer? _queuePollTimer;
+  String? _resolvedDoctorId;
 
-  String get _activeDoctorId => ApiService.currentUser?.doctorId ?? "doc_1";
+  String get _activeDoctorId =>
+      _resolvedDoctorId ?? ApiService.currentUser?.doctorId ?? "doc_1";
 
   @override
   void initState() {
@@ -57,6 +61,11 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
       _tokenCtrl.text = widget.initialReport!.token;
     }
     _loadDoctorData();
+    _queuePollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted && _currentIndex == 1) {
+        _loadDoctorData();
+      }
+    });
   }
 
   @override
@@ -64,11 +73,15 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
     super.didUpdateWidget(oldWidget);
     if (widget.initialTabIndex != oldWidget.initialTabIndex) {
       setState(() => _currentIndex = widget.initialTabIndex);
+      if (widget.initialTabIndex == 1 || widget.initialTabIndex == 2) {
+        _loadDoctorData();
+      }
     }
   }
 
   @override
   void dispose() {
+    _queuePollTimer?.cancel();
     _tokenCtrl.dispose();
     _docNameCtrl.dispose();
     _notesCtrl.dispose();
@@ -78,15 +91,31 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   }
 
   Future<void> _loadDoctorData() async {
-    final docId = _activeDoctorId;
     final docs = await ApiService.getDoctors();
-    final appts = await ApiService.getAppointments(doctorId: docId);
-    final pairs = await ApiService.getPairings(doctorId: docId);
+    final user = ApiService.currentUser;
+    String docId = user?.doctorId ?? "";
 
     Doctor? currentDoc;
     if (docs.isNotEmpty) {
-      currentDoc = docs.firstWhere((d) => d.id == docId, orElse: () => docs.first);
+      if (docId.isNotEmpty && docs.any((d) => d.id == docId)) {
+        currentDoc = docs.firstWhere((d) => d.id == docId);
+      } else if (user != null) {
+        final byEmailOrName = docs.where((d) =>
+            (d.email.isNotEmpty && d.email.toLowerCase() == user.email.toLowerCase()) ||
+            d.name.toLowerCase() == user.name.toLowerCase());
+        if (byEmailOrName.isNotEmpty) {
+          currentDoc = byEmailOrName.first;
+          docId = currentDoc.id;
+        }
+      }
+      currentDoc ??= docs.first;
+      if (docId.isEmpty) docId = currentDoc.id;
     }
+    if (docId.isEmpty) docId = "doc_1";
+    _resolvedDoctorId = docId;
+
+    final appts = await ApiService.getAppointments(doctorId: docId);
+    final pairs = await ApiService.getPairings(doctorId: docId);
 
     if (!mounted) return;
     setState(() {
@@ -478,12 +507,50 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   // ------------------ Tab 2: Appointments Queue ------------------
 
   Widget _buildQueueTab() {
-    return ListView.builder(
+    return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      itemCount: _doctorAppointments.length,
-      itemBuilder: (context, i) {
-        final a = _doctorAppointments[i];
-        return AppCard(
+      children: [
+        AppCard(
+          variant: CardVariant.sage,
+          margin: const EdgeInsets.only(bottom: 16),
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              const Icon(Icons.event_note_outlined, color: AppColors.primaryDark, size: 22),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text("Appointments Queue", style: AppTypography.h3),
+                    Text(
+                      "${_currentDoctor?.name ?? _docNameCtrl.text} • ${_doctorAppointments.length} appointment(s)",
+                      style: AppTypography.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.refresh_rounded, color: AppColors.primaryDark),
+                tooltip: "Refresh queue",
+                onPressed: _loadDoctorData,
+              ),
+            ],
+          ),
+        ),
+        if (_doctorAppointments.isEmpty)
+          AppCard(
+            variant: CardVariant.standard,
+            padding: const EdgeInsets.all(24),
+            child: const Text(
+              "No appointments booked yet for your profile. New patient bookings will appear here automatically.",
+              style: AppTypography.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          )
+        else
+          ..._doctorAppointments.map((a) {
+            return AppCard(
           variant: CardVariant.standard,
           margin: const EdgeInsets.only(bottom: 12),
           padding: const EdgeInsets.all(16),
@@ -561,7 +628,8 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
             ],
           ),
         );
-      },
+      }),
+      ],
     );
   }
 

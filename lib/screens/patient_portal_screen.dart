@@ -7,6 +7,7 @@ import '../models/report_model.dart';
 import '../services/api_service.dart';
 import '../services/local_report_processor.dart';
 import '../services/local_vault_storage.dart';
+import '../services/speech_service.dart';
 import '../shared/widgets/status_badge.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/health_trend_chart.dart';
@@ -727,30 +728,23 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     });
   }
 
-  Future<void> _runVoiceQuery(String query) async {
-    setState(() {
-      _isVoiceProcessing = true;
-      _chatHistory.add(_ChatEntry(role: "user", content: query));
-    });
-    final res = await ApiService.askVoiceQuery(
-      query,
-      reportId: (_selectedReport != null && !_selectedReport!.isOnDeviceOnly) ? _selectedReport!.id : null,
-    );
+  Future<void> _listenAndSendVoiceQuery() async {
+    if (_isVoiceProcessing) return;
+    setState(() => _isVoiceProcessing = true);
+
+    final transcript = await SpeechService.listen();
     if (!mounted) return;
-    if (res != null && (res['reply'] != null || res['spoken_summary'] != null)) {
-      final reply = (res['reply'] ?? res['spoken_summary']).toString();
-      setState(() {
-        _isVoiceProcessing = false;
-        _chatHistory.add(_ChatEntry(
-          role: "assistant",
-          content: reply,
-          sourceEngine: "MediSync Voice Pipeline",
-        ));
-      });
+    setState(() => _isVoiceProcessing = false);
+
+    if (transcript != null && transcript.trim().isNotEmpty) {
+      await _sendChatMessage(transcript.trim());
     } else {
-      setState(() => _isVoiceProcessing = false);
-      _chatHistory.removeLast();
-      await _sendChatMessage(query);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("No speech detected. Check microphone permission or type your question."),
+          backgroundColor: AppColors.warning,
+        ),
+      );
     }
   }
 
@@ -1694,16 +1688,18 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   _isVoiceProcessing ? Icons.mic : Icons.mic_none_outlined,
                   color: _isVoiceProcessing ? AppColors.critical : AppColors.primary,
                 ),
-                tooltip: "Voice medical inquiry",
-                onPressed: () => _runVoiceQuery("Explain my latest laboratory findings in simple non-diagnostic terms."),
+                tooltip: _isVoiceProcessing ? "Listening..." : "Speak medical question",
+                onPressed: _isVoiceProcessing ? null : _listenAndSendVoiceQuery,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: TextField(
                   controller: _chatMsgCtrl,
-                  decoration: const InputDecoration(
-                    hintText: "Ask about your lab indicators or doctor appointments...",
-                    contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: InputDecoration(
+                    hintText: _isVoiceProcessing
+                        ? "Listening... speak now"
+                        : "Ask about your lab indicators or doctor appointments...",
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   ),
                   onSubmitted: _sendChatMessage,
                 ),

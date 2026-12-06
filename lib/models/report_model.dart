@@ -196,6 +196,7 @@ class Doctor {
   final List<String> availableDays;
   final String availableTime;
   final List<String> offDates;
+  final String email;
 
   Doctor({
     required this.id,
@@ -208,6 +209,7 @@ class Doctor {
     this.availableDays = const ['Mon', 'Wed', 'Fri'],
     this.availableTime = '09:00 AM - 04:00 PM',
     this.offDates = const [],
+    this.email = '',
   });
 
   factory Doctor.fromJson(Map<String, dynamic> json) {
@@ -221,6 +223,7 @@ class Doctor {
       avatar: json['avatar'] ?? '',
       availableDays: (json['available_days'] as List<dynamic>? ?? ['Mon', 'Wed', 'Fri']).map((e) => e.toString()).toList(),
       availableTime: json['available_time'] ?? '09:00 AM - 04:00 PM',
+      email: json['email'] ?? '',
       offDates: (json['off_dates'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
     );
   }
