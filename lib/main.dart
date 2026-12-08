@@ -25,6 +25,18 @@ class MediSyncApp extends StatelessWidget {
       title: 'MediSync — Clinical Healthcare & AI Assistant',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        final width = mq.size.width;
+        final extraScale = width >= 1100 ? 1.14 : (width >= 720 ? 1.07 : 1.0);
+        final currentScale = mq.textScaler.scale(1.0);
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: TextScaler.linear((currentScale * extraScale).clamp(0.85, 1.6)),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const AppShell(),
     );
   }
@@ -295,7 +307,7 @@ class _AppFrame extends StatelessWidget {
       ),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1000),
+          constraints: const BoxConstraints(maxWidth: 1360),
           child: child,
         ),
       ),

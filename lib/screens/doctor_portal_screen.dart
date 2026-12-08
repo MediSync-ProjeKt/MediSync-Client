@@ -252,42 +252,95 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   @override
   Widget build(BuildContext context) {
     final cancelReqCount = _doctorAppointments.where((a) => a.status == 'Cancellation Requested').length;
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isWide = screenWidth >= 840;
+    final isExtended = screenWidth >= 1120;
+
+    void onTabSelected(int i) {
+      setState(() => _currentIndex = i);
+      if (i == 1 || i == 2) _loadDoctorData();
+    }
+
+    final tabsBody = IndexedStack(
+      index: _currentIndex,
+      children: [
+        _buildChartTab(),
+        _buildQueueTab(),
+        _buildScheduleTab(),
+      ],
+    );
+
+    final apptIcon = cancelReqCount > 0
+        ? Badge(
+            label: Text("$cancelReqCount"),
+            backgroundColor: AppColors.critical,
+            child: const Icon(Icons.event_note_outlined),
+          )
+        : const Icon(Icons.event_note_outlined);
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: IndexedStack(
-        index: _currentIndex,
-        children: [
-          _buildChartTab(),
-          _buildQueueTab(),
-          _buildScheduleTab(),
-        ],
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentIndex,
-        onTap: (i) {
-          setState(() => _currentIndex = i);
-          if (i == 1 || i == 2) _loadDoctorData();
-        },
-        selectedItemColor: AppColors.primary,
-        unselectedItemColor: AppColors.textSecondary,
-        backgroundColor: AppColors.surface,
-        type: BottomNavigationBarType.fixed,
-        items: [
-          const BottomNavigationBarItem(icon: Icon(Icons.qr_code_scanner_outlined), label: "Receive Data"),
-          BottomNavigationBarItem(
-            icon: cancelReqCount > 0
-                ? Badge(
-                    label: Text("$cancelReqCount"),
-                    backgroundColor: AppColors.critical,
-                    child: const Icon(Icons.event_note_outlined),
-                  )
-                : const Icon(Icons.event_note_outlined),
-            label: "Appointments",
-          ),
-          const BottomNavigationBarItem(icon: Icon(Icons.calendar_month_outlined), label: "Schedule"),
-        ],
-      ),
+      body: isWide
+          ? Row(
+              children: [
+                NavigationRail(
+                  selectedIndex: _currentIndex,
+                  onDestinationSelected: onTabSelected,
+                  extended: isExtended,
+                  minWidth: 76,
+                  minExtendedWidth: 200,
+                  backgroundColor: AppColors.surface,
+                  indicatorColor: AppColors.surfaceSecondary,
+                  selectedIconTheme: const IconThemeData(color: AppColors.primary),
+                  unselectedIconTheme: const IconThemeData(color: AppColors.textSecondary),
+                  selectedLabelTextStyle: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  unselectedLabelTextStyle: AppTypography.body.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+                  destinations: [
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.qr_code_scanner_outlined),
+                      selectedIcon: Icon(Icons.qr_code_scanner_rounded),
+                      label: Text("Receive Data"),
+                    ),
+                    NavigationRailDestination(
+                      icon: apptIcon,
+                      selectedIcon: apptIcon,
+                      label: const Text("Appointments"),
+                    ),
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.calendar_month_outlined),
+                      selectedIcon: Icon(Icons.calendar_month_rounded),
+                      label: Text("Schedule"),
+                    ),
+                  ],
+                ),
+                const VerticalDivider(width: 1, thickness: 1, color: AppColors.border),
+                Expanded(child: tabsBody),
+              ],
+            )
+          : tabsBody,
+      bottomNavigationBar: isWide
+          ? null
+          : BottomNavigationBar(
+              currentIndex: _currentIndex,
+              onTap: onTabSelected,
+              selectedItemColor: AppColors.primary,
+              unselectedItemColor: AppColors.textSecondary,
+              backgroundColor: AppColors.surface,
+              type: BottomNavigationBarType.fixed,
+              items: [
+                const BottomNavigationBarItem(icon: Icon(Icons.qr_code_scanner_outlined), label: "Receive Data"),
+                BottomNavigationBarItem(
+                  icon: apptIcon,
+                  label: "Appointments",
+                ),
+                const BottomNavigationBarItem(icon: Icon(Icons.calendar_month_outlined), label: "Schedule"),
+              ],
+            ),
     );
   }
 

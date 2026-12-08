@@ -1196,6 +1196,30 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isWide = screenWidth >= 840;
+    final isExtended = screenWidth >= 1120;
+
+    void onTabSelected(int i) {
+      setState(() => _currentIndex = i);
+      if (i == 2) {
+        _refreshDoctorsList();
+        if (_selectedDoctorId != null) {
+          _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
+        }
+      }
+    }
+
+    final tabsBody = IndexedStack(
+      index: _currentIndex,
+      children: [
+        _buildVaultTab(),
+        _buildAiAssistantTab(),
+        _buildDoctorsAndVisitsTab(),
+        _buildHospitalClientTab(),
+      ],
+    );
+
     return Scaffold(
       backgroundColor: AppColors.background,
       floatingActionButton: _currentIndex == 0
@@ -1207,37 +1231,70 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               label: const Text("Upload", style: TextStyle(fontWeight: FontWeight.bold)),
             )
           : null,
-      body: IndexedStack(
-        index: _currentIndex,
-        children: [
-          _buildVaultTab(),
-          _buildAiAssistantTab(),
-          _buildDoctorsAndVisitsTab(),
-          _buildHospitalClientTab(),
-        ],
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentIndex,
-        onTap: (i) {
-          setState(() => _currentIndex = i);
-          if (i == 2) {
-            _refreshDoctorsList();
-            if (_selectedDoctorId != null) {
-              _loadDoctorSlots(_selectedDoctorId!, _selectedDate);
-            }
-          }
-        },
-        selectedItemColor: AppColors.primary,
-        unselectedItemColor: AppColors.textSecondary,
-        backgroundColor: AppColors.surface,
-        type: BottomNavigationBarType.fixed,
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.folder_shared_outlined), label: "Vault"),
-          BottomNavigationBarItem(icon: Icon(Icons.psychology_outlined), label: "AI Assistant"),
-          BottomNavigationBarItem(icon: Icon(Icons.event_available_outlined), label: "Doctors"),
-          BottomNavigationBarItem(icon: Icon(Icons.apartment_outlined), label: "Hospital"),
-        ],
-      ),
+      body: isWide
+          ? Row(
+              children: [
+                NavigationRail(
+                  selectedIndex: _currentIndex,
+                  onDestinationSelected: onTabSelected,
+                  extended: isExtended,
+                  minWidth: 76,
+                  minExtendedWidth: 200,
+                  backgroundColor: AppColors.surface,
+                  indicatorColor: AppColors.surfaceSecondary,
+                  selectedIconTheme: const IconThemeData(color: AppColors.primary),
+                  unselectedIconTheme: const IconThemeData(color: AppColors.textSecondary),
+                  selectedLabelTextStyle: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  unselectedLabelTextStyle: AppTypography.body.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+                  destinations: const [
+                    NavigationRailDestination(
+                      icon: Icon(Icons.folder_shared_outlined),
+                      selectedIcon: Icon(Icons.folder_shared_rounded),
+                      label: Text("Vault"),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.psychology_outlined),
+                      selectedIcon: Icon(Icons.psychology_rounded),
+                      label: Text("AI Assistant"),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.event_available_outlined),
+                      selectedIcon: Icon(Icons.event_available_rounded),
+                      label: Text("Doctors"),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.apartment_outlined),
+                      selectedIcon: Icon(Icons.apartment_rounded),
+                      label: Text("Hospital"),
+                    ),
+                  ],
+                ),
+                const VerticalDivider(width: 1, thickness: 1, color: AppColors.border),
+                Expanded(child: tabsBody),
+              ],
+            )
+          : tabsBody,
+      bottomNavigationBar: isWide
+          ? null
+          : BottomNavigationBar(
+              currentIndex: _currentIndex,
+              onTap: onTabSelected,
+              selectedItemColor: AppColors.primary,
+              unselectedItemColor: AppColors.textSecondary,
+              backgroundColor: AppColors.surface,
+              type: BottomNavigationBarType.fixed,
+              items: const [
+                BottomNavigationBarItem(icon: Icon(Icons.folder_shared_outlined), label: "Vault"),
+                BottomNavigationBarItem(icon: Icon(Icons.psychology_outlined), label: "AI Assistant"),
+                BottomNavigationBarItem(icon: Icon(Icons.event_available_outlined), label: "Doctors"),
+                BottomNavigationBarItem(icon: Icon(Icons.apartment_outlined), label: "Hospital"),
+              ],
+            ),
     );
   }
 
@@ -1902,7 +1959,9 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                     child: Container(
                       margin: const EdgeInsets.only(bottom: 14),
                       padding: const EdgeInsets.all(16),
-                      constraints: const BoxConstraints(maxWidth: 520),
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.of(context).size.width >= 840 ? 680 : 520,
+                      ),
                       decoration: BoxDecoration(
                         color: isUser ? AppColors.primary : AppColors.surface,
                         borderRadius: BorderRadius.circular(16),
@@ -2328,7 +2387,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
               ),
               body: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 900),
+                  constraints: const BoxConstraints(maxWidth: 1100),
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
                     child: Column(
