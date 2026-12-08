@@ -4,6 +4,19 @@ import '../models/report_model.dart';
 abstract class ChatBookingHelpers {
   static bool isBookingIntent(String input) {
     final lower = input.trim().toLowerCase();
+    // Do not intercept specialist-recommendation questions ("Which doctor should I book/visit?")
+    final isRecommendationQuestion = lower.contains('which doctor') ||
+        lower.contains('which specialist') ||
+        lower.contains('what doctor') ||
+        lower.contains('what specialist') ||
+        lower.contains('who should') ||
+        lower.contains('recommend') ||
+        lower.contains('suggest') ||
+        lower.contains('should i book') ||
+        lower.contains('should i visit') ||
+        lower.contains('should i see');
+    if (isRecommendationQuestion) return false;
+
     final hasBookVerb = lower.contains('book') ||
         lower.contains('schedule') ||
         lower.contains('make an appointment') ||

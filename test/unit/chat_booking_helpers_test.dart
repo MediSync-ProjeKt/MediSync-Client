@@ -4,11 +4,14 @@ import 'package:medisync_flutter/services/chat_booking_helpers.dart';
 
 void main() {
   group('ChatBookingHelpers', () {
-    test('isBookingIntent detects booking requests and ignores cancellations', () {
+    test('isBookingIntent detects booking requests and ignores cancellations & doctor-recommendation questions', () {
       expect(ChatBookingHelpers.isBookingIntent('I want to book an appointment'), isTrue);
       expect(ChatBookingHelpers.isBookingIntent('Can you schedule a doctor visit?'), isTrue);
       expect(ChatBookingHelpers.isBookingIntent('I want to cancel my appointment'), isFalse);
       expect(ChatBookingHelpers.isBookingIntent('What is my hemoglobin level?'), isFalse);
+      expect(ChatBookingHelpers.isBookingIntent('Which specialist doctor should I book an appointment with?'), isFalse);
+      expect(ChatBookingHelpers.isBookingIntent('which doctor should i book an appointment with'), isFalse);
+      expect(ChatBookingHelpers.isBookingIntent('Who should I visit for my lab report?'), isFalse);
     });
 
     test('isCancelIntent detects cancellation requests', () {
