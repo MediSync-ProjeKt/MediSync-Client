@@ -39,7 +39,16 @@ void main() {
             doctorName: 'Dr. Sarah Jenkins',
             notes: 'LDL slightly elevated; adjust diet.',
             prescription: 'Atorvastatin 10mg nightly',
+            appointmentId: 'apt_1',
             createdAt: '2026-12-09T10:20:00',
+          ),
+          DoctorNote(
+            id: 'n_other_visit',
+            doctorName: 'Dr. Sarah Jenkins',
+            notes: 'Old visit remark should not appear',
+            prescription: 'Old Visit Rx 5mg',
+            appointmentId: 'apt_old',
+            createdAt: '2026-11-01T10:20:00',
           ),
         ],
       ),
@@ -61,6 +70,7 @@ void main() {
             doctorName: 'Dr. Sarah Jenkins',
             notes: 'Hemoglobin borderline low.',
             prescription: 'Ferrous sulfate 325mg daily',
+            appointmentId: 'apt_1',
             createdAt: '2026-12-09T10:10:00',
           ),
         ],
@@ -103,5 +113,7 @@ void main() {
     expect(find.text('CBC Report'), findsOneWidget);
     expect(find.text('Lipid Panel'), findsOneWidget);
     expect(find.text('Unrelated Derm Report'), findsNothing);
+    expect(find.textContaining('Old Visit Rx 5mg'), findsNothing);
+    expect(find.textContaining('Old visit remark should not appear'), findsNothing);
   });
 }

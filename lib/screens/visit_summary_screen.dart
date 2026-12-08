@@ -2,13 +2,14 @@ import 'package:flutter/material.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import '../models/report_model.dart';
+import '../services/api_service.dart';
 import '../shared/widgets/app_card.dart';
 import 'report_detail_screen.dart';
 
 /// Unified "Visit Folder" view for a past/completed appointment:
 /// shows visit metadata, a combined summary of all physician remarks & Rx
-/// prescriptions, and every commented document in chronological order.
-class VisitSummaryScreen extends StatelessWidget {
+/// prescriptions for THAT specific visit, and every commented document in order.
+class VisitSummaryScreen extends StatefulWidget {
   final Appointment appointment;
   final List<MedicalReport> vaultReports;
 
@@ -18,6 +19,53 @@ class VisitSummaryScreen extends StatelessWidget {
     required this.vaultReports,
   });
 
+  @override
+  State<VisitSummaryScreen> createState() => _VisitSummaryScreenState();
+}
+
+class _VisitSummaryScreenState extends State<VisitSummaryScreen> {
+  late List<MedicalReport> _reports;
+  bool _isRefreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reports = List<MedicalReport>.from(widget.vaultReports);
+    _syncLatestReports();
+  }
+
+  Future<void> _syncLatestReports() async {
+    final uid = ApiService.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    setState(() => _isRefreshing = true);
+    final res = await ApiService.getReportsResult(patientUid: uid);
+    if (!mounted) return;
+    if (res.isOk && res.data != null) {
+      final merged = List<MedicalReport>.from(_reports);
+      final idxByKey = <String, int>{};
+      for (int i = 0; i < merged.length; i++) {
+        final r = merged[i];
+        idxByKey[r.token.isNotEmpty ? r.token : r.id] = i;
+      }
+      for (final remote in res.data!) {
+        final key = remote.token.isNotEmpty ? remote.token : remote.id;
+        final idx = idxByKey[key];
+        if (idx == null) {
+          idxByKey[key] = merged.length;
+          merged.add(remote);
+        } else {
+          merged[idx] = remote;
+        }
+      }
+      setState(() {
+        _reports = merged;
+        _isRefreshing = false;
+      });
+    } else {
+      setState(() => _isRefreshing = false);
+    }
+  }
+
   bool _matchesDoctor(String noteDoctorName, String apptDoctorName) {
     final a = noteDoctorName.trim().toLowerCase().replaceFirst(RegExp(r'^dr\.?\s*'), '');
     final b = apptDoctorName.trim().toLowerCase().replaceFirst(RegExp(r'^dr\.?\s*'), '');
@@ -25,15 +73,23 @@ class VisitSummaryScreen extends StatelessWidget {
     return a == b || a.contains(b) || b.contains(a);
   }
 
+  bool _noteBelongsToThisVisit(DoctorNote n) {
+    if (n.appointmentId.isNotEmpty) {
+      return n.appointmentId == widget.appointment.id;
+    }
+    // Legacy notes without appointmentId: scope to same doctor AND same visit date
+    final noteDate = n.createdAt.split('T').first;
+    return _matchesDoctor(n.doctorName, widget.appointment.doctorName) &&
+        noteDate == widget.appointment.date;
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Collect reports that have remarks/Rx from this appointment's doctor, ordered by note timestamp
+    final appointment = widget.appointment;
     final matchedEntries = <({MedicalReport report, List<DoctorNote> notes, String firstNoteAt})>[];
 
-    for (final r in vaultReports) {
-      final docNotes = r.doctorNotes
-          .where((n) => _matchesDoctor(n.doctorName, appointment.doctorName))
-          .toList()
+    for (final r in _reports) {
+      final docNotes = r.doctorNotes.where(_noteBelongsToThisVisit).toList()
         ..sort((x, y) => x.createdAt.compareTo(y.createdAt));
       if (docNotes.isNotEmpty) {
         matchedEntries.add((
@@ -66,6 +122,25 @@ class VisitSummaryScreen extends StatelessWidget {
         foregroundColor: AppColors.textPrimary,
         elevation: 0,
         title: const Text("Visit Folder & Summary", style: AppTypography.h3),
+        actions: [
+          if (_isRefreshing)
+            const Padding(
+              padding: EdgeInsets.only(right: 16),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                ),
+              ),
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.refresh_rounded),
+              tooltip: "Refresh visit notes & Rx",
+              onPressed: _syncLatestReports,
+            ),
+        ],
       ),
       body: Center(
         child: ConstrainedBox(
@@ -145,7 +220,7 @@ class VisitSummaryScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
 
-                // Combined Prescriptions (Rx) Summary
+                // Combined Prescriptions (Rx) Summary for this visit
                 AppCard(
                   variant: CardVariant.standard,
                   padding: const EdgeInsets.all(20),
@@ -156,12 +231,12 @@ class VisitSummaryScreen extends StatelessWidget {
                         children: [
                           Icon(Icons.medication_outlined, size: 20, color: AppColors.primary),
                           SizedBox(width: 8),
-                          Text("All Prescriptions (Rx) Summary", style: AppTypography.h3),
+                          Text("Prescriptions (Rx) for This Visit", style: AppTypography.h3),
                         ],
                       ),
                       const SizedBox(height: 10),
                       if (allRx.isEmpty)
-                        const Text("No prescriptions recorded for this consultation.", style: AppTypography.bodySmall)
+                        const Text("No prescriptions recorded for this visit.", style: AppTypography.bodySmall)
                       else
                         ...allRx.asMap().entries.map((e) {
                           final idx = e.key + 1;
@@ -199,7 +274,7 @@ class VisitSummaryScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
 
-                // Combined Remarks Summary
+                // Combined Remarks Summary for this visit
                 AppCard(
                   variant: CardVariant.standard,
                   padding: const EdgeInsets.all(20),
@@ -210,12 +285,12 @@ class VisitSummaryScreen extends StatelessWidget {
                         children: [
                           Icon(Icons.notes_rounded, size: 20, color: AppColors.primary),
                           SizedBox(width: 8),
-                          Text("Summary of Physician Remarks", style: AppTypography.h3),
+                          Text("Physician Remarks for This Visit", style: AppTypography.h3),
                         ],
                       ),
                       const SizedBox(height: 10),
                       if (allRemarks.isEmpty)
-                        const Text("No physician remarks recorded for this consultation.", style: AppTypography.bodySmall)
+                        const Text("No physician remarks recorded for this visit.", style: AppTypography.bodySmall)
                       else
                         ...allRemarks.asMap().entries.map((e) {
                           final idx = e.key + 1;
@@ -267,7 +342,7 @@ class VisitSummaryScreen extends StatelessWidget {
                       const SizedBox(height: 10),
                       if (matchedEntries.isEmpty)
                         const Text(
-                          "No reports have remarks from this doctor yet. Sync your Vault to fetch updates.",
+                          "No reports have remarks from this visit yet. Tap Refresh above if your doctor just signed.",
                           style: AppTypography.bodySmall,
                         )
                       else

@@ -533,7 +533,7 @@ class ApiService {
     }
   }
 
-  static Future<bool> addDoctorNotes(String reportId, String doctorName, String notes, {String? prescription}) async {
+  static Future<bool> addDoctorNotes(String reportId, String doctorName, String notes, {String? prescription, String? appointmentId}) async {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/reports/$reportId/notes"),
@@ -542,6 +542,7 @@ class ApiService {
           "doctor_name": doctorName,
           "notes": notes,
           "prescription": prescription ?? "",
+          "appointment_id": appointmentId ?? "",
         }),
       );
       return res.statusCode == 200;

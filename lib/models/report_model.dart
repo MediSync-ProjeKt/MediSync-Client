@@ -86,6 +86,7 @@ class DoctorNote {
   final String doctorName;
   final String notes;
   final String prescription;
+  final String appointmentId;
   final String createdAt;
 
   DoctorNote({
@@ -93,6 +94,7 @@ class DoctorNote {
     required this.doctorName,
     required this.notes,
     this.prescription = '',
+    this.appointmentId = '',
     required this.createdAt,
   });
 
@@ -102,6 +104,7 @@ class DoctorNote {
       doctorName: json['doctor_name'] ?? '',
       notes: json['notes'] ?? '',
       prescription: json['prescription'] ?? '',
+      appointmentId: json['appointment_id'] ?? '',
       createdAt: json['created_at'] ?? '',
     );
   }

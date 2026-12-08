@@ -514,7 +514,11 @@ extension _PatientDoctorsTab on _PatientPortalScreenState {
                       icon: const Icon(Icons.refresh_rounded, size: 18, color: AppColors.primary),
                       tooltip: "Refresh appointments",
                       onPressed: () async {
-                        final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+                        final appts = await ApiService.getAppointmentsOrNull(
+                          patientUid: _activeUid,
+                          patientName: _patientNameCtrl.text.trim(),
+                        );
+                        await _refreshVaultReportsSilent();
                         if (mounted && appts != null) {
                           _refresh(() => _appointments = appts);
                         }

@@ -157,6 +157,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
       if (!mounted || !_isAppForeground) return;
       if (!_isBooking) {
         _refreshAppointmentsSilent();
+        _refreshVaultReportsSilent();
       }
       if (_currentIndex == 2 && _selectedDoctorId != null && !_isBooking) {
         _loadDoctorSlots(_selectedDoctorId!, _selectedDate, silent: true);
@@ -170,8 +171,48 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
     _isAppForeground = resumed;
     if (resumed && mounted) {
       _refreshAppointmentsSilent();
+      _refreshVaultReportsSilent();
       if (_currentIndex == 2 && _selectedDoctorId != null && !_isBooking) {
         _loadDoctorSlots(_selectedDoctorId!, _selectedDate, silent: true);
+      }
+    }
+  }
+
+  Future<void> _refreshVaultReportsSilent() async {
+    if (!_isAppForeground) return;
+    final res = await ApiService.getReportsResult(patientUid: _activeUid);
+    if (!mounted || !res.isOk || res.data == null) return;
+
+    final updated = List<MedicalReport>.from(_vaultReports);
+    bool changed = false;
+    final indexByKey = <String, int>{};
+    for (int i = 0; i < updated.length; i++) {
+      final r = updated[i];
+      indexByKey[r.token.isNotEmpty ? r.token : r.id] = i;
+    }
+    for (final remote in res.data!) {
+      final key = remote.token.isNotEmpty ? remote.token : remote.id;
+      final idx = indexByKey[key];
+      if (idx == null) {
+        indexByKey[key] = updated.length;
+        updated.add(remote);
+        changed = true;
+      } else if (remote.doctorNotes.length != updated[idx].doctorNotes.length) {
+        updated[idx] = remote;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await LocalVaultStorage.saveReports(_activeUid, updated);
+      if (mounted) {
+        setState(() {
+          _vaultReports = updated;
+          if (_selectedReport != null) {
+            final selKey = _selectedReport!.token.isNotEmpty ? _selectedReport!.token : _selectedReport!.id;
+            final matchIdx = updated.indexWhere((r) => (r.token.isNotEmpty ? r.token : r.id) == selKey);
+            if (matchIdx != -1) _selectedReport = updated[matchIdx];
+          }
+        });
       }
     }
   }

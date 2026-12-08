@@ -250,12 +250,26 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
   Future<void> _saveNotes() async {
     if (_patientReport == null || _notesCtrl.text.trim().isEmpty) return;
 
+    String? apptId = _sharedAppointmentId;
+    if (apptId == null || apptId.isEmpty) {
+      final targetPatient = (_sharedPatientName ?? _patientReport?.patientName ?? '').trim().toLowerCase();
+      if (targetPatient.isNotEmpty) {
+        for (final a in _doctorAppointments) {
+          if (a.statusEnum.isActive && a.patientName.trim().toLowerCase() == targetPatient) {
+            apptId = a.id;
+            break;
+          }
+        }
+      }
+    }
+
     setState(() => _isSavingNotes = true);
     final success = await ApiService.addDoctorNotes(
       _patientReport!.id,
       _docNameCtrl.text.trim(),
       _notesCtrl.text.trim(),
       prescription: _prescriptionCtrl.text.trim(),
+      appointmentId: apptId,
     );
     setState(() => _isSavingNotes = false);
 
