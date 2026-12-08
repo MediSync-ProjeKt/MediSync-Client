@@ -13,9 +13,22 @@ class QrScannerScreen extends StatefulWidget {
 
 class _QrScannerScreenState extends State<QrScannerScreen> {
   final MobileScannerController _controller = MobileScannerController(
+    autoStart: false,
     detectionSpeed: DetectionSpeed.noDuplicates,
+    formats: const [BarcodeFormat.qrCode],
   );
   bool _handled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Wait for route transition & surface creation before starting CameraX
+    Future.delayed(const Duration(milliseconds: 300), () {
+      if (mounted) {
+        _controller.start();
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -32,6 +45,15 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
         Navigator.of(context).pop(raw);
         return;
       }
+    }
+  }
+
+  Future<void> _retryStart() async {
+    try {
+      await _controller.stop();
+    } catch (_) {}
+    if (mounted) {
+      await _controller.start();
     }
   }
 
@@ -62,6 +84,59 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
           MobileScanner(
             controller: _controller,
             onDetect: _onDetect,
+            errorBuilder: (context, error, child) {
+              final detail = error.errorDetails?.message;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.videocam_off_rounded, size: 42, color: AppColors.critical),
+                        const SizedBox(height: 12),
+                        const Text('Camera Unavailable', style: AppTypography.h3),
+                        const SizedBox(height: 6),
+                        Text(
+                          detail != null && detail.isNotEmpty
+                              ? '${error.errorCode.message} ($detail)'
+                              : error.errorCode.message,
+                          textAlign: TextAlign.center,
+                          style: AppTypography.bodySmall,
+                        ),
+                        const SizedBox(height: 16),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            ElevatedButton.icon(
+                              onPressed: _retryStart,
+                              icon: const Icon(Icons.refresh_rounded, size: 16),
+                              label: const Text('Retry Camera'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _controller.switchCamera(),
+                              icon: const Icon(Icons.cameraswitch_rounded, size: 16),
+                              label: const Text('Switch Camera'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: const Text('Enter Token Manually'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
           Center(
             child: Container(

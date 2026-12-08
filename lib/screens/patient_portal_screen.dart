@@ -763,7 +763,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
       time: bookedTime,
       reason: _reasonCtrl.text.trim(),
       hospitalId: _pairedHospital?.id,
-      reportToken: _tokenCtrl.text.trim().isNotEmpty ? _tokenCtrl.text.trim() : null,
+      reportToken: null,
     );
 
     if (!mounted) return;
@@ -944,7 +944,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
       time: timeSlot,
       reason: _reasonCtrl.text.trim().isNotEmpty ? _reasonCtrl.text.trim() : "Scheduled via MediSync AI Assistant",
       hospitalId: _pairedHospital?.id,
-      reportToken: _tokenCtrl.text.trim().isNotEmpty ? _tokenCtrl.text.trim() : null,
+      reportToken: null,
     );
 
     final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());

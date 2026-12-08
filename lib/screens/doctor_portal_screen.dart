@@ -534,20 +534,9 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                   ],
                 ),
                 const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ActionChip(
-                      label: const Text("Sample: Sarah Connor CBC Token"),
-                      backgroundColor: AppColors.surfaceSubtle,
-                      side: const BorderSide(color: AppColors.border),
-                      labelStyle: AppTypography.caption,
-                      onPressed: () {
-                        _tokenCtrl.text = "TK-CF164F";
-                        _fetchReport();
-                      },
-                    ),
-                  ],
+                const Text(
+                  "Only a patient's 15-minute QR/JWT pass or explicit report token grants access to medical data.",
+                  style: AppTypography.caption,
                 ),
               ],
             ),
@@ -960,20 +949,6 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (a.reportToken != null)
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      ),
-                      onPressed: () {
-                        _tokenCtrl.text = a.reportToken!;
-                        setState(() => _currentIndex = 0);
-                        _fetchReport();
-                      },
-                      icon: const Icon(Icons.document_scanner_outlined, size: 14),
-                      label: Text("Open Pass (${a.reportToken})"),
-                    ),
                   PopupMenuButton<String>(
                     onSelected: (val) => _updateStatus(a.id, val),
                     itemBuilder: (context) => [
