@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/metric_tile.dart';
 import '../shared/widgets/responsive_two_column_grid.dart';
+import 'qr_scanner_screen.dart';
 
 class DoctorPortalScreen extends StatefulWidget {
   final MedicalReport? initialReport;
@@ -498,6 +499,20 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                         ),
                         onSubmitted: (_) => _fetchReport(),
                       ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final scanned = await Navigator.of(context).push<String>(
+                          MaterialPageRoute(builder: (_) => const QrScannerScreen()),
+                        );
+                        if (!mounted) return;
+                        if (scanned != null && scanned.trim().isNotEmpty) {
+                          _tokenCtrl.text = scanned.trim();
+                          _fetchReport();
+                        }
+                      },
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                      label: const Text("Scan QR"),
                     ),
                     OutlinedButton.icon(
                       onPressed: () async {
