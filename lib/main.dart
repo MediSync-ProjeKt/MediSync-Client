@@ -63,6 +63,11 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    ApiService.onUnauthorized = () {
+      if (mounted && _currentUser != null) {
+        _onLogout();
+      }
+    };
     _restoreSession();
   }
 
@@ -73,10 +78,14 @@ class _AppShellState extends State<AppShell> {
         final data = json.decode(raw) as Map<String, dynamic>;
         final expiresStr = data['expires_at']?.toString();
         final expiresAt = expiresStr != null ? DateTime.tryParse(expiresStr) : null;
-        if (expiresAt != null && DateTime.now().isBefore(expiresAt) && data['user'] != null) {
+        final token = data['access_token']?.toString() ?? '';
+        if (expiresAt != null &&
+            DateTime.now().isBefore(expiresAt) &&
+            data['user'] != null &&
+            token.isNotEmpty) {
           final restored = User.fromJson(Map<String, dynamic>.from(data['user'] as Map));
           ApiService.currentUser = restored;
-          ApiService.authToken = data['access_token']?.toString();
+          ApiService.authToken = token;
           if (mounted) {
             setState(() {
               _currentUser = restored;

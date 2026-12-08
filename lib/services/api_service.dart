@@ -15,6 +15,7 @@ class ApiService {
   // Active authenticated session
   static User? currentUser;
   static String? authToken;
+  static void Function()? onUnauthorized;
 
   static Map<String, String> _authHeaders({bool jsonContent = true}) {
     final headers = <String, String>{};
@@ -40,6 +41,9 @@ class ApiService {
           attempt++;
           await Future.delayed(const Duration(milliseconds: 500));
           continue;
+        }
+        if (res.statusCode == 401 && authToken != null) {
+          onUnauthorized?.call();
         }
         return res;
       } catch (e) {
