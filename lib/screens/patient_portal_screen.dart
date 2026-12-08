@@ -13,6 +13,7 @@ import '../shared/widgets/status_badge.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/health_trend_chart.dart';
 import '../shared/widgets/responsive_two_column_grid.dart';
+import '../shared/widgets/share_qr_dialog.dart';
 import 'report_detail_screen.dart';
 
 part 'patient/vault_tab.dart';

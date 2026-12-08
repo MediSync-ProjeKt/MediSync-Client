@@ -612,6 +612,40 @@ extension _PatientDoctorsTab on _PatientPortalScreenState {
                                       padding: const EdgeInsets.only(top: 4),
                                       child: Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
                                     ),
+                                  if (a.statusEnum.isActive)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 8),
+                                      child: OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                        ),
+                                        icon: const Icon(Icons.qr_code_2_rounded, size: 15),
+                                        label: const Text("Share Medical Data with Doctor", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                        onPressed: () async {
+                                          final res = await ApiService.createAppointmentShareToken(a.id);
+                                          if (!mounted) return;
+                                          if (!res.isOk || res.data == null) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(
+                                                content: Text(res.error ?? "Unable to generate share pass"),
+                                                backgroundColor: AppColors.critical,
+                                              ),
+                                            );
+                                            return;
+                                          }
+                                          final token = res.data!['share_token']?.toString() ?? '';
+                                          final payload = res.data!['qr_payload']?.toString() ?? token;
+                                          await showShareQrDialog(
+                                            context,
+                                            title: "Share Medical Data",
+                                            subtitle: "Valid for 15 minutes • Only ${a.doctorName} can scan this pass",
+                                            qrPayload: payload,
+                                            shareToken: token,
+                                          );
+                                        },
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),

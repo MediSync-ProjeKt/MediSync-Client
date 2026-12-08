@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import '../models/report_model.dart';
+import '../services/api_service.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/clinical_disclaimer.dart';
 import '../shared/widgets/metric_tile.dart';
+import '../shared/widgets/share_qr_dialog.dart';
 
 class ReportDetailScreen extends StatelessWidget {
   final MedicalReport report;
@@ -287,46 +287,61 @@ class ReportDetailScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
 
-                // Attending Physician QR Pass
+                // Share This Report (Generates real-time 15-min single-report JWT & QR)
                 AppCard(
                   variant: CardVariant.tonal,
                   padding: const EdgeInsets.all(18),
                   child: Row(
                     children: [
                       Container(
-                        color: Colors.white,
-                        padding: const EdgeInsets.all(6),
-                        child: QrImageView(
-                          data: "medisync://report?token=${report.token}",
-                          version: QrVersions.auto,
-                          size: 88.0,
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: AppColors.primary,
+                          borderRadius: BorderRadius.circular(12),
                         ),
+                        child: const Icon(Icons.qr_code_2_rounded, color: Colors.white, size: 22),
                       ),
-                      const SizedBox(width: 16),
-                      Expanded(
+                      const SizedBox(width: 14),
+                      const Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text("Attending Physician QR Pass", style: AppTypography.h3),
-                            const SizedBox(height: 4),
-                            Text("Token: ${report.token}", style: AppTypography.caption.copyWith(fontFamily: 'monospace', fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 6),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: EdgeInsets.zero,
-                              ),
-                              icon: const Icon(Icons.copy_rounded, size: 14),
-                              label: const Text("Copy Pass Token", style: TextStyle(fontSize: 12)),
-                              onPressed: () {
-                                Clipboard.setData(ClipboardData(text: report.token));
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text("Copied token ${report.token}")),
-                                );
-                              },
+                            Text("Share This Report", style: AppTypography.h3),
+                            SizedBox(height: 2),
+                            Text(
+                              "Generate a real-time 15-minute QR & JWT pass for any doctor to view only this report.",
+                              style: AppTypography.bodySmall,
                             ),
                           ],
                         ),
+                      ),
+                      const SizedBox(width: 10),
+                      ElevatedButton.icon(
+                        icon: const Icon(Icons.share_rounded, size: 16),
+                        label: const Text("Share This Report"),
+                        onPressed: () async {
+                          final res = await ApiService.createReportShareToken(report.id);
+                          if (!context.mounted) return;
+                          if (!res.isOk || res.data == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(res.error ?? "Unable to generate share pass"),
+                                backgroundColor: AppColors.critical,
+                              ),
+                            );
+                            return;
+                          }
+                          final token = res.data!['share_token']?.toString() ?? '';
+                          final payload = res.data!['qr_payload']?.toString() ?? token;
+                          await showShareQrDialog(
+                            context,
+                            title: "Share This Report",
+                            subtitle: "Valid for 15 minutes • Grants access to this report & patient name only",
+                            qrPayload: payload,
+                            shareToken: token,
+                          );
+                        },
                       ),
                     ],
                   ),

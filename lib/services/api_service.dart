@@ -480,6 +480,55 @@ class ApiService {
     }
   }
 
+  static Future<ApiResult<Map<String, dynamic>>> createAppointmentShareToken(String apptId) async {
+    try {
+      final res = await http.post(
+        Uri.parse("$baseUrl/api/appointments/$apptId/share-token"),
+        headers: _authHeaders(),
+      );
+      if (res.statusCode == 200) {
+        return ApiResult.ok(json.decode(res.body) as Map<String, dynamic>);
+      }
+      final err = json.decode(res.body);
+      return ApiResult.err(err['detail']?.toString() ?? "Unable to create share pass", statusCode: res.statusCode);
+    } catch (e) {
+      return const ApiResult.err("Unable to reach server to generate share pass.");
+    }
+  }
+
+  static Future<ApiResult<Map<String, dynamic>>> createReportShareToken(String reportId) async {
+    try {
+      final res = await http.post(
+        Uri.parse("$baseUrl/api/reports/$reportId/share-token"),
+        headers: _authHeaders(),
+      );
+      if (res.statusCode == 200) {
+        return ApiResult.ok(json.decode(res.body) as Map<String, dynamic>);
+      }
+      final err = json.decode(res.body);
+      return ApiResult.err(err['detail']?.toString() ?? "Unable to create report share token", statusCode: res.statusCode);
+    } catch (e) {
+      return const ApiResult.err("Unable to reach server to share this report.");
+    }
+  }
+
+  static Future<ApiResult<Map<String, dynamic>>> redeemShareToken(String tokenOrQrPayload) async {
+    try {
+      final res = await http.post(
+        Uri.parse("$baseUrl/api/share/redeem"),
+        headers: _authHeaders(),
+        body: json.encode({"token": tokenOrQrPayload.trim()}),
+      );
+      if (res.statusCode == 200) {
+        return ApiResult.ok(json.decode(res.body) as Map<String, dynamic>);
+      }
+      final err = json.decode(res.body);
+      return ApiResult.err(err['detail']?.toString() ?? "Invalid or unauthorized pass", statusCode: res.statusCode);
+    } catch (e) {
+      return const ApiResult.err("Unable to reach server to redeem pass.");
+    }
+  }
+
   static Future<bool> addDoctorNotes(String reportId, String doctorName, String notes, {String? prescription}) async {
     try {
       final res = await http.post(

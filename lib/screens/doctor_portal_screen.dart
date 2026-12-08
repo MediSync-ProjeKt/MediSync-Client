@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import '../models/report_model.dart';
@@ -34,6 +35,10 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
   final _prescriptionCtrl = TextEditingController();
 
   MedicalReport? _patientReport;
+  String? _sharedScope; // 'appointment_share' | 'single_report'
+  String? _sharedPatientName;
+  List<MedicalReport> _sharedReports = [];
+  Map<String, dynamic>? _sharedMedicalProfile;
   bool _isLoading = false;
   bool _isSavingNotes = false;
   List<Appointment> _doctorAppointments = [];
@@ -173,9 +178,59 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
     if (token.isEmpty) return;
 
     setState(() => _isLoading = true);
+
+    if (token.contains('.') || token.startsWith('medisync://share')) {
+      final res = await ApiService.redeemShareToken(token);
+      if (!mounted) return;
+      if (!res.isOk || res.data == null) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.error ?? "Invalid or unauthorized share pass"),
+            backgroundColor: AppColors.critical,
+          ),
+        );
+        return;
+      }
+      final data = res.data!;
+      final scope = data['scope']?.toString();
+      if (scope == 'appointment_share') {
+        final rawReports = (data['reports'] as List<dynamic>? ?? []);
+        final parsedReports = rawReports
+            .map((r) => MedicalReport.fromJson(Map<String, dynamic>.from(r as Map)))
+            .toList();
+        setState(() {
+          _isLoading = false;
+          _sharedScope = scope;
+          _sharedPatientName = data['patient_name']?.toString();
+          _sharedMedicalProfile = data['medical_profile'] != null
+              ? Map<String, dynamic>.from(data['medical_profile'] as Map)
+              : null;
+          _sharedReports = parsedReports;
+          _patientReport = parsedReports.isNotEmpty ? parsedReports.first : null;
+        });
+        return;
+      } else if (scope == 'single_report' && data['report'] != null) {
+        final single = MedicalReport.fromJson(Map<String, dynamic>.from(data['report'] as Map));
+        setState(() {
+          _isLoading = false;
+          _sharedScope = scope;
+          _sharedPatientName = data['patient_name']?.toString();
+          _sharedMedicalProfile = null;
+          _sharedReports = [];
+          _patientReport = single;
+        });
+        return;
+      }
+    }
+
     final report = await ApiService.getReportByToken(token);
     setState(() {
       _isLoading = false;
+      _sharedScope = null;
+      _sharedPatientName = null;
+      _sharedMedicalProfile = null;
+      _sharedReports = [];
       _patientReport = report;
     });
 
@@ -424,23 +479,38 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  "Scan patient QR pass or enter report token (JWT token) to securely load laboratory records:",
+                  "Paste or enter a patient's 15-minute JWT QR pass (or report token) to securely load shared records:",
                   style: AppTypography.bodySmall,
                 ),
                 const SizedBox(height: 14),
-                Row(
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
+                    SizedBox(
+                      width: 340,
                       child: TextField(
                         controller: _tokenCtrl,
                         decoration: const InputDecoration(
-                          hintText: "Enter Token or Scan e.g. TK-C7CA9F",
+                          hintText: "Paste JWT QR pass or Token (e.g. TK-C7CA9F)",
                           prefixIcon: Icon(Icons.qr_code_scanner, size: 18),
                         ),
                         onSubmitted: (_) => _fetchReport(),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                        final text = clip?.text?.trim() ?? '';
+                        if (text.isNotEmpty) {
+                          _tokenCtrl.text = text;
+                          _fetchReport();
+                        }
+                      },
+                      icon: const Icon(Icons.content_paste_rounded, size: 16),
+                      label: const Text("Paste Pass"),
+                    ),
                     ElevatedButton.icon(
                       onPressed: _fetchReport,
                       icon: const Icon(Icons.lock_open_rounded, size: 18),
@@ -468,6 +538,95 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
             ),
           ),
           const SizedBox(height: 16),
+
+          if (_sharedScope == 'appointment_share') ...[
+            AppCard(
+              variant: CardVariant.sage,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.verified_user_outlined, color: AppColors.primaryDark, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          "Shared Appointment Data: ${_sharedPatientName ?? 'Patient'}",
+                          style: AppTypography.h3,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6)),
+                        child: const Text(
+                          "15-Min Pass",
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_sharedMedicalProfile != null &&
+                      (_sharedMedicalProfile!['metrics'] is Map) &&
+                      (_sharedMedicalProfile!['metrics'] as Map).isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    const Text("Interpreted Patient Biomarkers:", style: AppTypography.caption),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: (_sharedMedicalProfile!['metrics'] as Map).values.map((m) {
+                        final entry = Map<String, dynamic>.from(m as Map);
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Text(
+                            "${entry['name']}: ${entry['value']} (${entry['status'] ?? 'Normal'})",
+                            style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                  if (_sharedReports.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      "${_sharedReports.length} shared report(s) — select one to inspect:",
+                      style: AppTypography.bodySmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: _sharedReports.map((r) {
+                        final isSel = _patientReport?.id == r.id;
+                        return ChoiceChip(
+                          label: Text(r.reportTitle),
+                          selected: isSel,
+                          selectedColor: AppColors.primary,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            color: isSel ? Colors.white : AppColors.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          onSelected: (_) => setState(() => _patientReport = r),
+                        );
+                      }).toList(),
+                    ),
+                  ] else
+                    const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text("No uploaded reports on server yet for this patient.", style: AppTypography.bodySmall),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
 
           if (_isLoading)
             const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator(color: AppColors.primary))),
