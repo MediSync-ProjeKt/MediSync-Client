@@ -244,15 +244,26 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
     final remoteReportsRes = await ApiService.getReportsResult(patientUid: uid);
     final mergedReports = List<MedicalReport>.from(localReports);
     if (remoteReportsRes.isOk && remoteReportsRes.data != null) {
-      final seenKeys = mergedReports.map((r) => r.token.isNotEmpty ? r.token : r.id).toSet();
+      bool changed = false;
+      final indexByKey = <String, int>{};
+      for (int i = 0; i < mergedReports.length; i++) {
+        final r = mergedReports[i];
+        final key = r.token.isNotEmpty ? r.token : r.id;
+        indexByKey[key] = i;
+      }
       for (final remote in remoteReportsRes.data!) {
         final key = remote.token.isNotEmpty ? remote.token : remote.id;
-        if (!seenKeys.contains(key)) {
+        final existingIdx = indexByKey[key];
+        if (existingIdx == null) {
+          indexByKey[key] = mergedReports.length;
           mergedReports.add(remote);
-          seenKeys.add(key);
+          changed = true;
+        } else if (remote.doctorNotes.length > mergedReports[existingIdx].doctorNotes.length) {
+          mergedReports[existingIdx] = remote;
+          changed = true;
         }
       }
-      if (mergedReports.length != localReports.length) {
+      if (changed) {
         await LocalVaultStorage.saveReports(uid, mergedReports);
       }
     }
