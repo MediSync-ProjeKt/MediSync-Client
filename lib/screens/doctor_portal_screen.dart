@@ -6,6 +6,7 @@ import '../models/report_model.dart';
 import '../services/api_service.dart';
 import '../shared/widgets/app_card.dart';
 import '../shared/widgets/metric_tile.dart';
+import '../shared/widgets/responsive_two_column_grid.dart';
 
 class DoctorPortalScreen extends StatefulWidget {
   final MedicalReport? initialReport;
@@ -23,7 +24,7 @@ class DoctorPortalScreen extends StatefulWidget {
   State<DoctorPortalScreen> createState() => _DoctorPortalScreenState();
 }
 
-class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
+class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBindingObserver {
   int _currentIndex = 0;
   final _tokenCtrl = TextEditingController();
   late final TextEditingController _docNameCtrl;
@@ -48,6 +49,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   Timer? _queuePollTimer;
   String? _resolvedDoctorId;
   bool _isRefreshingQueue = false;
+  bool _isAppForeground = true;
 
   String get _activeDoctorId =>
       _resolvedDoctorId ?? ApiService.currentUser?.doctorId ?? "doc_1";
@@ -55,6 +57,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentIndex = widget.initialTabIndex;
     _docNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Dr. Sarah Jenkins");
     if (widget.initialReport != null) {
@@ -62,15 +65,24 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
       _tokenCtrl.text = widget.initialReport!.token;
     }
     _loadDoctorData();
-    _queuePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
-      if (mounted && _currentIndex == 1) {
+    _queuePollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && _isAppForeground) {
         _refreshQueueOnly();
       }
     });
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    _isAppForeground = resumed;
+    if (resumed && mounted) {
+      _refreshQueueOnly();
+    }
+  }
+
   Future<void> _refreshQueueOnly() async {
-    if (_isRefreshingQueue) return;
+    if (_isRefreshingQueue || !_isAppForeground) return;
     _isRefreshingQueue = true;
     final appts = await ApiService.getAppointmentsOrNull(doctorId: _activeDoctorId);
     _isRefreshingQueue = false;
@@ -98,6 +110,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _queuePollTimer?.cancel();
     _tokenCtrl.dispose();
     _docNameCtrl.dispose();
@@ -402,7 +415,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
                   children: [
                     Icon(Icons.qr_code_2_rounded, color: AppColors.primary, size: 22),
                     SizedBox(width: 8),
-                    Text("Receive Patient Medical Data", style: AppTypography.h3),
+                    Expanded(child: Text("Receive Patient Medical Data", style: AppTypography.h3)),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -654,10 +667,11 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
             ),
           )
         else
-          ...([
-            ..._doctorAppointments.where((a) => a.status == 'Cancellation Requested'),
-            ..._doctorAppointments.where((a) => a.status != 'Cancellation Requested'),
-          ]).map((a) {
+          ResponsiveTwoColumnGrid(
+            children: ([
+              ..._doctorAppointments.where((a) => a.status == 'Cancellation Requested'),
+              ..._doctorAppointments.where((a) => a.status != 'Cancellation Requested'),
+            ]).map((a) {
             final isCancelReq = a.status == 'Cancellation Requested';
             final isCancelled = a.status == 'Cancelled';
             return Container(
@@ -803,7 +817,8 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
             ],
           ),
         );
-      }),
+      }).toList(),
+          ),
       ],
     );
   }
