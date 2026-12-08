@@ -4,6 +4,39 @@ extension _PatientHospitalTab on _PatientPortalScreenState {
   // ------------------ Tab 4: Hospital Client (Layer 3) ------------------
 
   Widget _buildHospitalClientTab() {
+    if (_pairedHospital == null && _hospitalPairings.isEmpty) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        child: AppCard(
+          variant: CardVariant.standard,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const Icon(Icons.apartment_outlined, size: 42, color: AppColors.primary),
+              const SizedBox(height: 12),
+              const Text("No Hospital Paired Yet", style: AppTypography.h3),
+              const SizedBox(height: 6),
+              const Text(
+                "Once you pair with a participating hospital or receive an official lab delivery, your MRN and department directory will appear here.",
+                style: AppTypography.bodySmall,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: _loadAllPatientData,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text("Check Hospital Status"),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final hosp = _pairedHospital;
+    final mrn = _hospitalPairings.isNotEmpty ? _hospitalPairings.first.mrn : 'Pending Assignment';
+
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       child: Column(
@@ -28,7 +61,7 @@ extension _PatientHospitalTab on _PatientPortalScreenState {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(_pairedHospital?.name ?? "MediSync Metro Health City", style: AppTypography.h2),
+                                Text(hosp?.name ?? _hospitalPairings.first.hospitalName, style: AppTypography.h2),
                                 const Text("Verified Institutional Healthcare Client", style: AppTypography.caption),
                               ],
                             ),
@@ -46,7 +79,7 @@ extension _PatientHospitalTab on _PatientPortalScreenState {
                 ),
                 const Divider(height: 20),
                 Text(
-                  "Patient Medical Record Number (MRN): ${_hospitalPairings.isNotEmpty ? _hospitalPairings.first.mrn : 'MRN-78219'}",
+                  "Patient Medical Record Number (MRN): $mrn",
                   style: AppTypography.h3.copyWith(color: AppColors.primaryDark),
                 ),
                 const SizedBox(height: 4),

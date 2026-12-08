@@ -100,12 +100,13 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
   List<Doctor> _doctors = [];
   List<Pairing> _pairings = [];
   List<Appointment> _appointments = [];
+  String? _appointmentsError;
   String? _selectedDoctorId;
   final _docSearchCtrl = TextEditingController();
   String _selectedSpecialtyFilter = 'All';
   final _patientNameCtrl = TextEditingController(text: ApiService.currentUser?.name ?? "Patient");
   final _phoneCtrl = TextEditingController(
-    text: (ApiService.currentUser?.phone.isNotEmpty ?? false) ? ApiService.currentUser!.phone : "+1 (555) 019-2834",
+    text: ApiService.currentUser?.phone ?? "",
   );
   final _reasonCtrl = TextEditingController(text: "Cardiovascular and metabolic review");
   final _tokenCtrl = TextEditingController();
@@ -239,17 +240,33 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
     final uid = _activeUid;
 
     final localReports = await LocalVaultStorage.loadReports(uid);
+    final remoteReportsRes = await ApiService.getReportsResult(patientUid: uid);
+    final mergedReports = List<MedicalReport>.from(localReports);
+    if (remoteReportsRes.isOk && remoteReportsRes.data != null) {
+      final seenKeys = mergedReports.map((r) => r.token.isNotEmpty ? r.token : r.id).toSet();
+      for (final remote in remoteReportsRes.data!) {
+        final key = remote.token.isNotEmpty ? remote.token : remote.id;
+        if (!seenKeys.contains(key)) {
+          mergedReports.add(remote);
+          seenKeys.add(key);
+        }
+      }
+      if (mergedReports.length != localReports.length) {
+        await LocalVaultStorage.saveReports(uid, mergedReports);
+      }
+    }
+
     final hasPwd = await LocalVaultStorage.hasFolderPassword(uid);
     final profile = await ApiService.getMedicalProfile(uid);
     final docs = await ApiService.getDoctors();
-    final pairs = await ApiService.getPairings(patientName: patient);
-    final appts = await ApiService.getAppointments(patientName: patient);
+    final pairs = await ApiService.getPairings(patientUid: uid, patientName: patient);
+    final apptsRes = await ApiService.getAppointmentsResult(patientUid: uid, patientName: patient);
     final hosps = await ApiService.getHospitals();
-    final hospPairs = await ApiService.getHospitalPairings(patientName: patient);
+    final hospPairs = await ApiService.getHospitalPairings(patientUid: uid, patientName: patient);
 
     if (!mounted) return;
     setState(() {
-      _vaultReports = localReports;
+      _vaultReports = mergedReports;
       _hasFolderPassword = hasPwd;
       _isFolderUnlocked = false; // Always start locked on fresh login
       if (profile != null) {
@@ -263,18 +280,19 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
       }
       _doctors = docs;
       _pairings = pairs;
-      _appointments = appts;
+      _appointmentsError = apptsRes.error;
+      if (apptsRes.isOk && apptsRes.data != null) {
+        _appointments = apptsRes.data!;
+      }
       _hospitalPairings = hospPairs;
 
-      if (hosps.isNotEmpty) {
-        if (hospPairs.isNotEmpty) {
-          _pairedHospital = hosps.firstWhere(
-            (h) => h.id == hospPairs.first.hospitalId,
-            orElse: () => hosps.first,
-          );
-        } else {
-          _pairedHospital = hosps.first;
-        }
+      if (hosps.isNotEmpty && hospPairs.isNotEmpty) {
+        _pairedHospital = hosps.firstWhere(
+          (h) => h.id == hospPairs.first.hospitalId,
+          orElse: () => hosps.first,
+        );
+      } else {
+        _pairedHospital = null;
       }
 
       if (docs.isNotEmpty && _selectedDoctorId == null) {

@@ -76,6 +76,7 @@ class _AppShellState extends State<AppShell> {
         if (expiresAt != null && DateTime.now().isBefore(expiresAt) && data['user'] != null) {
           final restored = User.fromJson(Map<String, dynamic>.from(data['user'] as Map));
           ApiService.currentUser = restored;
+          ApiService.authToken = data['access_token']?.toString();
           if (mounted) {
             setState(() {
               _currentUser = restored;
@@ -99,7 +100,11 @@ class _AppShellState extends State<AppShell> {
     final expiresAt = DateTime.now().add(const Duration(days: 3)).toIso8601String();
     await LocalKv.setString(
       _sessionKey,
-      json.encode({'user': user.toJson(), 'expires_at': expiresAt}),
+      json.encode({
+        'user': user.toJson(),
+        'access_token': ApiService.authToken,
+        'expires_at': expiresAt,
+      }),
     );
   }
 
@@ -126,6 +131,7 @@ class _AppShellState extends State<AppShell> {
       _section = _AppSection.portal;
       _portalTabIndex = 0;
       ApiService.currentUser = null;
+      ApiService.authToken = null;
     });
   }
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../models/report_model.dart';
+import 'api_result.dart';
 
 class ApiService {
   // Override at build/run time with: --dart-define=API_URL=http://127.0.0.1:8000
@@ -11,8 +12,46 @@ class ApiService {
     defaultValue: 'https://medisync-server.onrender.com',
   );
 
-  // Active simulated session
+  // Active authenticated session
   static User? currentUser;
+  static String? authToken;
+
+  static Map<String, String> _authHeaders({bool jsonContent = true}) {
+    final headers = <String, String>{};
+    if (jsonContent) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (authToken != null && authToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $authToken';
+    }
+    return headers;
+  }
+
+  static Future<http.Response> _getWithRetry(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 18),
+    int retries = 1,
+  }) async {
+    int attempt = 0;
+    while (true) {
+      try {
+        final res = await http.get(uri, headers: _authHeaders(jsonContent: false)).timeout(timeout);
+        if ((res.statusCode == 502 || res.statusCode == 503) && attempt < retries) {
+          attempt++;
+          await Future.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
+        return res;
+      } catch (e) {
+        if (attempt < retries) {
+          attempt++;
+          await Future.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
+        rethrow;
+      }
+    }
+  }
 
   // ------------------ Layer 0: Authentication ------------------
 
@@ -29,7 +68,8 @@ class ApiService {
         final data = json.decode(res.body);
         if (data['success'] == true && data['user'] != null) {
           currentUser = User.fromJson(data['user']);
-          return {"user": currentUser, "error": null};
+          authToken = (data['access_token'] ?? data['token'])?.toString();
+          return {"user": currentUser, "token": authToken, "error": null};
         }
       }
       if (res.statusCode == 401) {
@@ -71,6 +111,7 @@ class ApiService {
         final data = json.decode(res.body);
         if (data['success'] == true && data['user'] != null) {
           currentUser = User.fromJson(data['user']);
+          authToken = (data['access_token'] ?? data['token'])?.toString();
           return currentUser;
         }
       }
@@ -82,10 +123,18 @@ class ApiService {
 
   // ------------------ Layer 1: Centralized Medical Vault & AI ------------------
 
-  static Future<List<MedicalReport>> getReports({String? patientName, String? reportType}) async {
+  static Future<ApiResult<List<MedicalReport>>> getReportsResult({
+    String? patientName,
+    String? patientUid,
+    String? reportType,
+  }) async {
     try {
       String url = "$baseUrl/api/reports";
       List<String> queryParams = [];
+      final effectiveUid = patientUid ?? currentUser?.uid;
+      if (effectiveUid != null && effectiveUid.isNotEmpty) {
+        queryParams.add("patient_uid=${Uri.encodeComponent(effectiveUid)}");
+      }
       if (patientName != null && patientName.isNotEmpty) {
         queryParams.add("patient_name=${Uri.encodeComponent(patientName)}");
       }
@@ -96,15 +145,20 @@ class ApiService {
         url += "?${queryParams.join('&')}";
       }
 
-      final res = await http.get(Uri.parse(url));
+      final res = await _getWithRetry(Uri.parse(url));
       if (res.statusCode == 200) {
         final List<dynamic> list = json.decode(res.body);
-        return list.map((item) => MedicalReport.fromJson(item)).toList();
+        return ApiResult.ok(list.map((item) => MedicalReport.fromJson(item)).toList());
       }
+      return ApiResult.err("Failed to load reports (HTTP ${res.statusCode})", statusCode: res.statusCode);
     } catch (e) {
-      // Handle error gracefully
+      return const ApiResult.err("Unable to reach server to load reports.");
     }
-    return [];
+  }
+
+  static Future<List<MedicalReport>> getReports({String? patientName, String? patientUid, String? reportType}) async {
+    final res = await getReportsResult(patientName: patientName, patientUid: patientUid, reportType: reportType);
+    return res.data ?? [];
   }
 
   static Future<MedicalReport?> loadSampleReport(String sampleType, {String patientName = "Sarah Connor", String source = "Clinical Sample Demonstration"}) async {
@@ -124,10 +178,17 @@ class ApiService {
     return null;
   }
 
-  static Future<MedicalReport?> uploadReportBytes(Uint8List bytes, String filename, String patientName, {String reportType = "Laboratory Pathology"}) async {
+  static Future<MedicalReport?> uploadReportBytes(Uint8List bytes, String filename, String patientName, {String? patientUid, String reportType = "Laboratory Pathology"}) async {
     try {
       var request = http.MultipartRequest("POST", Uri.parse("$baseUrl/api/analyze-report"));
+      if (authToken != null && authToken!.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $authToken';
+      }
       request.fields['patient_name'] = patientName;
+      final effectiveUid = patientUid ?? currentUser?.uid;
+      if (effectiveUid != null && effectiveUid.isNotEmpty) {
+        request.fields['patient_uid'] = effectiveUid;
+      }
       request.fields['report_type'] = reportType;
       request.files.add(
         http.MultipartFile.fromBytes(
@@ -167,7 +228,10 @@ class ApiService {
 
   static Future<bool> deleteReport(String reportId) async {
     try {
-      final res = await http.delete(Uri.parse("$baseUrl/api/reports/$reportId"));
+      final res = await http.delete(
+        Uri.parse("$baseUrl/api/reports/$reportId"),
+        headers: _authHeaders(jsonContent: false),
+      );
       return res.statusCode == 200;
     } catch (e) {
       return false;
@@ -247,7 +311,7 @@ class ApiService {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/doctors/$docId/schedule"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({
           "available_days": availableDays,
           "available_time": availableTime,
@@ -274,15 +338,19 @@ class ApiService {
     return null;
   }
 
-  static Future<List<Pairing>> getPairings({String? doctorId, String? patientName}) async {
+  static Future<List<Pairing>> getPairings({String? doctorId, String? patientName, String? patientUid}) async {
     try {
       String url = "$baseUrl/api/pairings";
       List<String> q = [];
       if (doctorId != null) q.add("doctor_id=$doctorId");
+      final effectiveUid = patientUid ?? (doctorId == null ? currentUser?.uid : null);
+      if (effectiveUid != null && effectiveUid.isNotEmpty) {
+        q.add("patient_uid=${Uri.encodeComponent(effectiveUid)}");
+      }
       if (patientName != null) q.add("patient_name=${Uri.encodeComponent(patientName)}");
       if (q.isNotEmpty) url += "?${q.join('&')}";
 
-      final res = await http.get(Uri.parse(url));
+      final res = await _getWithRetry(Uri.parse(url));
       if (res.statusCode == 200) {
         final List<dynamic> list = json.decode(res.body);
         return list.map((p) => Pairing.fromJson(p)).toList();
@@ -293,13 +361,14 @@ class ApiService {
     return [];
   }
 
-  static Future<Pairing?> createPairing({required String patientName, required String doctorId, String? notes}) async {
+  static Future<Pairing?> createPairing({required String patientName, String? patientUid, required String doctorId, String? notes}) async {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/pairings"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({
           "patient_name": patientName,
+          "patient_uid": patientUid ?? currentUser?.uid,
           "doctor_id": doctorId,
           "notes": notes,
         }),
@@ -318,6 +387,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>> bookAppointment({
     required String patientName,
+    String? patientUid,
     required String patientPhone,
     required String doctorId,
     required String date,
@@ -330,9 +400,10 @@ class ApiService {
       final res = await http
           .post(
             Uri.parse("$baseUrl/api/appointments"),
-            headers: {"Content-Type": "application/json"},
+            headers: _authHeaders(),
             body: json.encode({
               "patient_name": patientName,
+              "patient_uid": patientUid ?? currentUser?.uid,
               "patient_phone": patientPhone,
               "doctor_id": doctorId,
               "date": date,
@@ -353,35 +424,54 @@ class ApiService {
     }
   }
 
-  static Future<List<Appointment>?> getAppointmentsOrNull({String? doctorId, String? patientName, String? hospitalId}) async {
+  static Future<ApiResult<List<Appointment>>> getAppointmentsResult({
+    String? doctorId,
+    String? patientName,
+    String? patientUid,
+    String? hospitalId,
+  }) async {
     try {
       String url = "$baseUrl/api/appointments";
       List<String> q = [];
       if (doctorId != null) q.add("doctor_id=$doctorId");
+      final effectiveUid = patientUid ?? (doctorId == null ? currentUser?.uid : null);
+      if (effectiveUid != null && effectiveUid.isNotEmpty) {
+        q.add("patient_uid=${Uri.encodeComponent(effectiveUid)}");
+      }
       if (patientName != null) q.add("patient_name=${Uri.encodeComponent(patientName)}");
       if (hospitalId != null) q.add("hospital_id=$hospitalId");
       if (q.isNotEmpty) url += "?${q.join('&')}";
 
-      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 20));
+      final res = await _getWithRetry(Uri.parse(url), timeout: const Duration(seconds: 20));
       if (res.statusCode == 200) {
         final List<dynamic> list = json.decode(res.body);
-        return list.map((a) => Appointment.fromJson(a)).toList();
+        return ApiResult.ok(list.map((a) => Appointment.fromJson(a)).toList());
       }
+      return ApiResult.err("Failed to load appointments (HTTP ${res.statusCode})", statusCode: res.statusCode);
     } catch (e) {
-      // Return null on network error so UI preserves existing list
+      return const ApiResult.err("Unable to reach server. Tap retry to refresh appointments.");
     }
-    return null;
   }
 
-  static Future<List<Appointment>> getAppointments({String? doctorId, String? patientName, String? hospitalId}) async {
-    return (await getAppointmentsOrNull(doctorId: doctorId, patientName: patientName, hospitalId: hospitalId)) ?? [];
+  static Future<List<Appointment>?> getAppointmentsOrNull({String? doctorId, String? patientName, String? patientUid, String? hospitalId}) async {
+    final res = await getAppointmentsResult(
+      doctorId: doctorId,
+      patientName: patientName,
+      patientUid: patientUid,
+      hospitalId: hospitalId,
+    );
+    return res.data;
+  }
+
+  static Future<List<Appointment>> getAppointments({String? doctorId, String? patientName, String? patientUid, String? hospitalId}) async {
+    return (await getAppointmentsOrNull(doctorId: doctorId, patientName: patientName, patientUid: patientUid, hospitalId: hospitalId)) ?? [];
   }
 
   static Future<bool> updateAppointmentStatus(String apptId, String status) async {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/appointments/$apptId/status"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({"status": status}),
       );
       return res.statusCode == 200;
@@ -394,7 +484,7 @@ class ApiService {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/reports/$reportId/notes"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({
           "doctor_name": doctorName,
           "notes": notes,
@@ -422,11 +512,17 @@ class ApiService {
     return [];
   }
 
-  static Future<List<HospitalPairing>> getHospitalPairings({String? patientName}) async {
+  static Future<List<HospitalPairing>> getHospitalPairings({String? patientName, String? patientUid}) async {
     try {
       String url = "$baseUrl/api/hospital-pairings";
-      if (patientName != null) url += "?patient_name=${Uri.encodeComponent(patientName)}";
-      final res = await http.get(Uri.parse(url));
+      final q = <String>[];
+      final effectiveUid = patientUid ?? currentUser?.uid;
+      if (effectiveUid != null && effectiveUid.isNotEmpty) {
+        q.add("patient_uid=${Uri.encodeComponent(effectiveUid)}");
+      }
+      if (patientName != null) q.add("patient_name=${Uri.encodeComponent(patientName)}");
+      if (q.isNotEmpty) url += "?${q.join('&')}";
+      final res = await _getWithRetry(Uri.parse(url));
       if (res.statusCode == 200) {
         final List<dynamic> list = json.decode(res.body);
         return list.map((hp) => HospitalPairing.fromJson(hp)).toList();
@@ -437,12 +533,15 @@ class ApiService {
     return [];
   }
 
-  static Future<HospitalPairing?> pairWithHospital(String hospitalId, String patientName) async {
+  static Future<HospitalPairing?> pairWithHospital(String hospitalId, String patientName, {String? patientUid}) async {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/hospitals/$hospitalId/pair"),
-        headers: {"Content-Type": "application/json"},
-        body: json.encode({"patient_name": patientName}),
+        headers: _authHeaders(),
+        body: json.encode({
+          "patient_name": patientName,
+          "patient_uid": patientUid ?? currentUser?.uid,
+        }),
       );
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
@@ -513,7 +612,7 @@ class ApiService {
     try {
       final res = await http.put(
         Uri.parse("$baseUrl/api/auth/profile"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({
           "uid": uid,
           "name": name,
@@ -525,6 +624,7 @@ class ApiService {
         final data = json.decode(res.body);
         if (data['success'] == true && data['user'] != null) {
           currentUser = User.fromJson(data['user']);
+          authToken = (data['access_token'] ?? data['token'])?.toString();
           return currentUser;
         }
       }
@@ -542,7 +642,7 @@ class ApiService {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/auth/change-password"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({
           "uid": uid,
           "current_password": currentPassword,
@@ -586,7 +686,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>?> getMedicalProfile(String uid) async {
     try {
-      final res = await http.get(Uri.parse("$baseUrl/api/patients/$uid/medical-profile"));
+      final res = await _getWithRetry(Uri.parse("$baseUrl/api/patients/$uid/medical-profile"));
       if (res.statusCode == 200) {
         return json.decode(res.body) as Map<String, dynamic>;
       }
@@ -606,7 +706,7 @@ class ApiService {
     try {
       final res = await http.post(
         Uri.parse("$baseUrl/api/patients/$uid/medical-profile"),
-        headers: {"Content-Type": "application/json"},
+        headers: _authHeaders(),
         body: json.encode({
           "patient_name": patientName,
           "report_type": reportType,

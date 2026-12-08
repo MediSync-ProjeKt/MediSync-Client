@@ -52,6 +52,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
   String? _resolvedDoctorId;
   bool _isRefreshingQueue = false;
   bool _isAppForeground = true;
+  String? _queueError;
 
   String get _activeDoctorId =>
       _resolvedDoctorId ?? ApiService.currentUser?.doctorId ?? "doc_1";
@@ -146,7 +147,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
     if (docId.isEmpty) docId = "doc_1";
     _resolvedDoctorId = docId;
 
-    final appts = await ApiService.getAppointmentsOrNull(doctorId: docId);
+    final apptsRes = await ApiService.getAppointmentsResult(doctorId: docId);
     final pairs = await ApiService.getPairings(doctorId: docId);
 
     if (!mounted) return;
@@ -159,8 +160,9 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
           ..clear()
           ..addAll(currentDoc.offDates);
       }
-      if (appts != null) {
-        _doctorAppointments = appts;
+      _queueError = apptsRes.error;
+      if (apptsRes.isOk && apptsRes.data != null) {
+        _doctorAppointments = apptsRes.data!;
       }
       _pairedPatients = pairs;
     });
@@ -658,7 +660,33 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
               ],
             ),
           ),
-        if (_doctorAppointments.isEmpty)
+        if (_queueError != null)
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.criticalLight,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.criticalBorder),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.cloud_off_rounded, size: 18, color: AppColors.critical),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _queueError!,
+                    style: AppTypography.bodySmall.copyWith(color: AppColors.critical),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _loadDoctorData,
+                  child: const Text("Retry"),
+                ),
+              ],
+            ),
+          ),
+        if (_doctorAppointments.isEmpty && _queueError == null)
           AppCard(
             variant: CardVariant.standard,
             padding: const EdgeInsets.all(24),

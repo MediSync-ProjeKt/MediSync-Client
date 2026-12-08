@@ -523,7 +523,34 @@ extension _PatientDoctorsTab on _PatientPortalScreenState {
                   ],
                 ),
                 const SizedBox(height: 12),
-                if (_appointments.isEmpty)
+                if (_appointmentsError != null)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.criticalLight,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.criticalBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.cloud_off_rounded, size: 18, color: AppColors.critical),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _appointmentsError!,
+                            style: AppTypography.bodySmall.copyWith(color: AppColors.critical),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _loadAllPatientData,
+                          child: const Text("Retry"),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_appointments.isEmpty && _appointmentsError == null)
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(20),

@@ -331,8 +331,32 @@ class HospitalPairing {
   }
 }
 
+enum AppointmentStatus {
+  pending('Pending'),
+  confirmed('Confirmed'),
+  inConsultation('In Consultation'),
+  completed('Completed'),
+  cancellationRequested('Cancellation Requested'),
+  cancelled('Cancelled');
+
+  final String apiValue;
+  const AppointmentStatus(this.apiValue);
+
+  bool get isActive =>
+      this != AppointmentStatus.cancelled && this != AppointmentStatus.completed;
+
+  static AppointmentStatus fromString(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    for (final s in AppointmentStatus.values) {
+      if (s.apiValue.toLowerCase() == normalized) return s;
+    }
+    return AppointmentStatus.confirmed;
+  }
+}
+
 class Appointment {
   final String id;
+  final String patientUid;
   final String patientName;
   final String patientPhone;
   final String doctorId;
@@ -346,8 +370,11 @@ class Appointment {
   final String? reportToken;
   final String status;
 
+  AppointmentStatus get statusEnum => AppointmentStatus.fromString(status);
+
   Appointment({
     required this.id,
+    this.patientUid = '',
     required this.patientName,
     required this.patientPhone,
     required this.doctorId,
@@ -365,6 +392,7 @@ class Appointment {
   factory Appointment.fromJson(Map<String, dynamic> json) {
     return Appointment(
       id: json['id'] ?? '',
+      patientUid: json['patient_uid'] ?? '',
       patientName: json['patient_name'] ?? '',
       patientPhone: json['patient_phone'] ?? '',
       doctorId: json['doctor_id'] ?? '',
