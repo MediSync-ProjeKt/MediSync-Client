@@ -227,15 +227,13 @@ class _AppFrame extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   // Brand mark
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: AppColors.primary,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Center(
-                      child: Icon(Icons.medical_services_outlined, color: Colors.white, size: 19),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/images/app_logo.png',
+                      width: 36,
+                      height: 36,
+                      fit: BoxFit.cover,
                     ),
                   ),
                   const SizedBox(width: 10),

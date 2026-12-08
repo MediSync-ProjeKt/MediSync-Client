@@ -119,15 +119,18 @@ class _AuthScreenState extends State<AuthScreen> {
                 // Brand Header
                 Center(
                   child: Container(
-                    width: 52,
-                    height: 52,
+                    width: 68,
+                    height: 68,
                     decoration: BoxDecoration(
-                      color: AppColors.primary,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(18),
                       boxShadow: const [AppColors.subtleShadow],
                     ),
-                    child: const Center(
-                      child: Icon(Icons.medical_services_outlined, color: Colors.white, size: 28),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: Image.asset(
+                        'assets/images/app_logo.png',
+                        fit: BoxFit.cover,
+                      ),
                     ),
                   ),
                 ),
