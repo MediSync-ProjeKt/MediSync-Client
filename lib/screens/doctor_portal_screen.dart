@@ -792,7 +792,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                     icon: const Icon(Icons.task_alt_rounded, size: 18),
                     label: Center(
                       child: Text(
-                        _isFinishingConsultation ? "Finishing Consultation..." : "Finish Consultation",
+                        _isFinishingConsultation ? "Finishing Visit..." : "Mark Visit as Finished",
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -1077,7 +1077,28 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  PopupMenuButton<String>(
+                  if (a.status == 'Completed')
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: AppColors.successLight,
+                        border: Border.all(color: AppColors.successBorder),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.lock_outline_rounded, size: 14, color: AppColors.success),
+                          SizedBox(width: 6),
+                          Text(
+                            "Visit Finished • Status Locked",
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.success),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (a.status != 'Cancelled' && a.status != 'Completed')
+                    PopupMenuButton<String>(
                     onSelected: (val) => _updateStatus(a.id, val),
                     itemBuilder: (context) => [
                       const PopupMenuItem(value: "Confirmed", child: Text("Set Confirmed")),
