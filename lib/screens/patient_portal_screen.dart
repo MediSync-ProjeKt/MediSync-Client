@@ -57,12 +57,14 @@ class PatientPortalScreen extends StatefulWidget {
   final Function(MedicalReport)? onReportLoaded;
   final VoidCallback? onLogout;
   final int initialTabIndex;
+  final bool useExternalSideNav;
 
   const PatientPortalScreen({
     super.key,
     this.onReportLoaded,
     this.onLogout,
     this.initialTabIndex = 0,
+    this.useExternalSideNav = false,
   });
 
   @override
@@ -1257,7 +1259,7 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
               label: const Text("Upload", style: TextStyle(fontWeight: FontWeight.bold)),
             )
           : null,
-      body: isWide
+      body: (isWide && !widget.useExternalSideNav)
           ? Row(
               children: [
                 NavigationRail(

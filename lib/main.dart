@@ -173,18 +173,20 @@ class _AppShellState extends State<AppShell> {
           return DoctorPortalScreen(
             onLogout: _onLogout,
             initialTabIndex: _portalTabIndex,
+            useExternalSideNav: true,
           );
         }
         return PatientPortalScreen(
           onLogout: _onLogout,
           initialTabIndex: _portalTabIndex,
+          useExternalSideNav: true,
         );
     }
   }
 }
 
-/// Shared app chrome: clinical top bar + Burger Menu Drawer + user identity.
-class _AppFrame extends StatelessWidget {
+/// Shared app chrome: clinical top bar + slidable side menu (wide) / Burger Drawer (mobile).
+class _AppFrame extends StatefulWidget {
   final User user;
   final _AppSection section;
   final int portalTabIndex;
@@ -204,9 +206,17 @@ class _AppFrame extends StatelessWidget {
   });
 
   @override
+  State<_AppFrame> createState() => _AppFrameState();
+}
+
+class _AppFrameState extends State<_AppFrame> {
+  bool _isSideMenuOpen = false;
+
+  @override
   Widget build(BuildContext context) {
-    final isDoctor = user.role == 'doctor';
-    final subtitle = switch (section) {
+    final isDoctor = widget.user.role == 'doctor';
+    final isWide = MediaQuery.of(context).size.width >= 840;
+    final subtitle = switch (widget.section) {
       _AppSection.knowledgeBase => 'Medical Knowledge Base & Standards',
       _AppSection.profile => 'Account, Security & Settings',
       _AppSection.portal => isDoctor
@@ -216,7 +226,7 @@ class _AppFrame extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      drawer: _buildDrawer(context, isDoctor),
+      drawer: isWide ? null : _buildDrawer(context, isDoctor),
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(64),
         child: Container(
@@ -229,12 +239,25 @@ class _AppFrame extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Row(
                 children: [
-                  // Burger Menu Button
+                  // Menu Button: toggles slidable side rail on wide screens, opens Drawer on mobile
                   Builder(
                     builder: (ctx) => IconButton(
-                      icon: const Icon(Icons.menu_rounded, color: AppColors.textPrimary),
-                      tooltip: 'Open Navigation Menu',
-                      onPressed: () => Scaffold.of(ctx).openDrawer(),
+                      icon: Icon(
+                        isWide && _isSideMenuOpen
+                            ? Icons.menu_open_rounded
+                            : Icons.menu_rounded,
+                        color: AppColors.textPrimary,
+                      ),
+                      tooltip: isWide
+                          ? (_isSideMenuOpen ? 'Collapse Menu' : 'Expand Menu')
+                          : 'Open Navigation Menu',
+                      onPressed: () {
+                        if (isWide) {
+                          setState(() => _isSideMenuOpen = !_isSideMenuOpen);
+                        } else {
+                          Scaffold.of(ctx).openDrawer();
+                        }
+                      },
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -271,7 +294,7 @@ class _AppFrame extends StatelessWidget {
                   // User identity pill (tapping opens Profile & Settings)
                   InkWell(
                     borderRadius: BorderRadius.circular(20),
-                    onTap: () => onSelectSection(_AppSection.profile),
+                    onTap: () => widget.onSelectSection(_AppSection.profile),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
@@ -289,7 +312,7 @@ class _AppFrame extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            user.name,
+                            widget.user.name,
                             style: AppTypography.caption.copyWith(
                               fontWeight: FontWeight.w700,
                               color: AppColors.primaryDark,
@@ -305,13 +328,186 @@ class _AppFrame extends StatelessWidget {
           ),
         ),
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1360),
-          child: child,
+      body: isWide
+          ? Row(
+              children: [
+                _buildSlidableSideMenu(isDoctor),
+                const VerticalDivider(width: 1, thickness: 1, color: AppColors.border),
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1360),
+                      child: widget.child,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1360),
+                child: widget.child,
+              ),
+            ),
+    );
+  }
+
+  Widget _buildSlidableSideMenu(bool isDoctor) {
+    final portalItems = isDoctor
+        ? [
+            (Icons.qr_code_scanner_rounded, 'Receive Data', 0),
+            (Icons.event_note_outlined, 'Appointments', 1),
+            (Icons.calendar_month_outlined, 'Schedule', 2),
+          ]
+        : [
+            (Icons.folder_shared_outlined, 'Vault', 0),
+            (Icons.psychology_outlined, 'AI Assistant', 1),
+            (Icons.event_available_outlined, 'Doctors', 2),
+            (Icons.apartment_outlined, 'Hospital', 3),
+          ];
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragEnd: (details) {
+        final v = details.primaryVelocity ?? 0;
+        if (v > 140 && !_isSideMenuOpen) {
+          setState(() => _isSideMenuOpen = true);
+        } else if (v < -140 && _isSideMenuOpen) {
+          setState(() => _isSideMenuOpen = false);
+        }
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        width: _isSideMenuOpen ? 248 : 72,
+        color: AppColors.surface,
+        child: Column(
+          children: [
+            // Slide / Expand Handle
+            InkWell(
+              onTap: () => setState(() => _isSideMenuOpen = !_isSideMenuOpen),
+              child: Container(
+                height: 44,
+                padding: EdgeInsets.symmetric(horizontal: _isSideMenuOpen ? 16 : 0),
+                decoration: const BoxDecoration(
+                  border: Border(bottom: BorderSide(color: AppColors.border)),
+                ),
+                child: Row(
+                  mainAxisAlignment:
+                      _isSideMenuOpen ? MainAxisAlignment.spaceBetween : MainAxisAlignment.center,
+                  children: [
+                    if (_isSideMenuOpen)
+                      Flexible(
+                        child: Text(
+                          isDoctor ? 'CLINICAL MENU' : 'PATIENT MENU',
+                          style: AppTypography.caption.copyWith(
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.6,
+                            color: AppColors.primaryDark,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    Icon(
+                      _isSideMenuOpen ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+                      size: 20,
+                      color: AppColors.textSecondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                children: [
+                  ...portalItems.map((item) => _sideNavItem(
+                        icon: item.$1,
+                        label: item.$2,
+                        selected:
+                            widget.section == _AppSection.portal && widget.portalTabIndex == item.$3,
+                        onTap: () => widget.onSelectPortalTab(item.$3),
+                      )),
+                  const Divider(height: 20),
+                  _sideNavItem(
+                    icon: Icons.menu_book_rounded,
+                    label: 'Knowledge Base',
+                    selected: widget.section == _AppSection.knowledgeBase,
+                    onTap: () => widget.onSelectSection(_AppSection.knowledgeBase),
+                  ),
+                  _sideNavItem(
+                    icon: Icons.manage_accounts_outlined,
+                    label: 'Profile & Settings',
+                    selected: widget.section == _AppSection.profile,
+                    onTap: () => widget.onSelectSection(_AppSection.profile),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: _sideNavItem(
+                icon: Icons.logout_rounded,
+                label: 'Sign Out',
+                selected: false,
+                isDestructive: true,
+                onTap: widget.onLogout,
+              ),
+            ),
+          ],
         ),
       ),
     );
+  }
+
+  Widget _sideNavItem({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    bool isDestructive = false,
+  }) {
+    final fg = isDestructive
+        ? AppColors.critical
+        : (selected ? AppColors.primaryDark : AppColors.textSecondary);
+
+    final tile = InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        height: 46,
+        margin: const EdgeInsets.only(bottom: 4),
+        padding: EdgeInsets.symmetric(horizontal: _isSideMenuOpen ? 12 : 0),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.surfaceSecondary.withValues(alpha: 0.75) : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisAlignment: _isSideMenuOpen ? MainAxisAlignment.start : MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: fg),
+            if (_isSideMenuOpen) ...[
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  style: AppTypography.bodyMedium.copyWith(
+                    color: isDestructive
+                        ? AppColors.critical
+                        : (selected ? AppColors.primaryDark : AppColors.textPrimary),
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    return _isSideMenuOpen ? tile : Tooltip(message: label, child: tile);
   }
 
   Widget _buildDrawer(BuildContext context, bool isDoctor) {
@@ -335,14 +531,14 @@ class _AppFrame extends StatelessWidget {
                     radius: 24,
                     backgroundColor: AppColors.primary,
                     child: Text(
-                      user.name.isNotEmpty ? user.name[0].toUpperCase() : 'M',
+                      widget.user.name.isNotEmpty ? widget.user.name[0].toUpperCase() : 'M',
                       style: AppTypography.h3.copyWith(color: Colors.white),
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Text(user.name, style: AppTypography.h3),
+                  Text(widget.user.name, style: AppTypography.h3),
                   const SizedBox(height: 2),
-                  Text(user.email, style: AppTypography.caption),
+                  Text(widget.user.email, style: AppTypography.caption),
                   const SizedBox(height: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -353,8 +549,8 @@ class _AppFrame extends StatelessWidget {
                     ),
                     child: Text(
                       isDoctor
-                          ? 'Doctor • ${user.specialty ?? 'Specialist'}'
-                          : 'Patient • ${user.mrn ?? 'Vault Active'}',
+                          ? 'Doctor • ${widget.user.specialty ?? 'Specialist'}'
+                          : 'Patient • ${widget.user.mrn ?? 'Vault Active'}',
                       style: AppTypography.caption.copyWith(
                         fontWeight: FontWeight.w700,
                         color: AppColors.primaryDark,
@@ -382,40 +578,40 @@ class _AppFrame extends StatelessWidget {
                       context,
                       icon: Icons.folder_shared_outlined,
                       label: 'Central Medical Vault',
-                      selected: section == _AppSection.portal && portalTabIndex == 0,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 0,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(0);
+                        widget.onSelectPortalTab(0);
                       },
                     ),
                     _drawerItem(
                       context,
                       icon: Icons.psychology_outlined,
                       label: 'AI & RAG Assistant',
-                      selected: section == _AppSection.portal && portalTabIndex == 1,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 1,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(1);
+                        widget.onSelectPortalTab(1);
                       },
                     ),
                     _drawerItem(
                       context,
                       icon: Icons.event_available_outlined,
                       label: 'Doctors & Visits',
-                      selected: section == _AppSection.portal && portalTabIndex == 2,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 2,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(2);
+                        widget.onSelectPortalTab(2);
                       },
                     ),
                     _drawerItem(
                       context,
                       icon: Icons.apartment_outlined,
                       label: 'Hospital Client',
-                      selected: section == _AppSection.portal && portalTabIndex == 3,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 3,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(3);
+                        widget.onSelectPortalTab(3);
                       },
                     ),
                   ] else ...[
@@ -423,30 +619,30 @@ class _AppFrame extends StatelessWidget {
                       context,
                       icon: Icons.qr_code_scanner_rounded,
                       label: 'Receive Medical Data',
-                      selected: section == _AppSection.portal && portalTabIndex == 0,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 0,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(0);
+                        widget.onSelectPortalTab(0);
                       },
                     ),
                     _drawerItem(
                       context,
                       icon: Icons.event_note_outlined,
                       label: 'Appointments Queue',
-                      selected: section == _AppSection.portal && portalTabIndex == 1,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 1,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(1);
+                        widget.onSelectPortalTab(1);
                       },
                     ),
                     _drawerItem(
                       context,
                       icon: Icons.calendar_month_outlined,
                       label: 'Manage Schedule',
-                      selected: section == _AppSection.portal && portalTabIndex == 2,
+                      selected: widget.section == _AppSection.portal && widget.portalTabIndex == 2,
                       onTap: () {
                         Navigator.pop(context);
-                        onSelectPortalTab(2);
+                        widget.onSelectPortalTab(2);
                       },
                     ),
                   ],
@@ -463,20 +659,20 @@ class _AppFrame extends StatelessWidget {
                     context,
                     icon: Icons.menu_book_rounded,
                     label: 'Medical Knowledge Base',
-                    selected: section == _AppSection.knowledgeBase,
+                    selected: widget.section == _AppSection.knowledgeBase,
                     onTap: () {
                       Navigator.pop(context);
-                      onSelectSection(_AppSection.knowledgeBase);
+                      widget.onSelectSection(_AppSection.knowledgeBase);
                     },
                   ),
                   _drawerItem(
                     context,
                     icon: Icons.manage_accounts_outlined,
                     label: 'Profile & Settings',
-                    selected: section == _AppSection.profile,
+                    selected: widget.section == _AppSection.profile,
                     onTap: () {
                       Navigator.pop(context);
-                      onSelectSection(_AppSection.profile);
+                      widget.onSelectSection(_AppSection.profile);
                     },
                   ),
                 ],
@@ -495,7 +691,7 @@ class _AppFrame extends StatelessWidget {
                 ),
                 onTap: () {
                   Navigator.pop(context);
-                  onLogout();
+                  widget.onLogout();
                 },
               ),
             ),

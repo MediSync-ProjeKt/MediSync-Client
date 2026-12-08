@@ -12,12 +12,14 @@ class DoctorPortalScreen extends StatefulWidget {
   final MedicalReport? initialReport;
   final VoidCallback? onLogout;
   final int initialTabIndex;
+  final bool useExternalSideNav;
 
   const DoctorPortalScreen({
     super.key,
     this.initialReport,
     this.onLogout,
     this.initialTabIndex = 0,
+    this.useExternalSideNav = false,
   });
 
   @override
@@ -293,7 +295,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: isWide
+      body: (isWide && !widget.useExternalSideNav)
           ? Row(
               children: [
                 NavigationRail(
