@@ -19,19 +19,24 @@ extension _PatientHospitalTab on _PatientPortalScreenState {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.apartment_rounded, color: AppColors.primaryDark, size: 26),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(_pairedHospital?.name ?? "MediSync Metro Health City", style: AppTypography.h2),
-                            const Text("Verified Institutional Healthcare Client", style: AppTypography.caption),
-                          ],
-                        ),
-                      ],
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.apartment_rounded, color: AppColors.primaryDark, size: 26),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(_pairedHospital?.name ?? "MediSync Metro Health City", style: AppTypography.h2),
+                                const Text("Verified Institutional Healthcare Client", style: AppTypography.caption),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6)),

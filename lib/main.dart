@@ -209,8 +209,33 @@ class _AppFrame extends StatefulWidget {
   State<_AppFrame> createState() => _AppFrameState();
 }
 
-class _AppFrameState extends State<_AppFrame> {
-  bool _isSideMenuOpen = false;
+class _AppFrameState extends State<_AppFrame> with SingleTickerProviderStateMixin {
+  static const double _collapsedWidth = 72.0;
+  static const double _expandedWidth = 248.0;
+  late final AnimationController _sideMenuCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _sideMenuCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    );
+  }
+
+  @override
+  void dispose() {
+    _sideMenuCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleSideMenu() {
+    if (_sideMenuCtrl.value >= 0.5) {
+      _sideMenuCtrl.reverse();
+    } else {
+      _sideMenuCtrl.forward();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -241,22 +266,28 @@ class _AppFrameState extends State<_AppFrame> {
                 children: [
                   // Menu Button: toggles slidable side rail on wide screens, opens Drawer on mobile
                   Builder(
-                    builder: (ctx) => IconButton(
-                      icon: Icon(
-                        isWide && _isSideMenuOpen
-                            ? Icons.menu_open_rounded
-                            : Icons.menu_rounded,
-                        color: AppColors.textPrimary,
-                      ),
-                      tooltip: isWide
-                          ? (_isSideMenuOpen ? 'Collapse Menu' : 'Expand Menu')
-                          : 'Open Navigation Menu',
-                      onPressed: () {
-                        if (isWide) {
-                          setState(() => _isSideMenuOpen = !_isSideMenuOpen);
-                        } else {
-                          Scaffold.of(ctx).openDrawer();
-                        }
+                    builder: (ctx) => AnimatedBuilder(
+                      animation: _sideMenuCtrl,
+                      builder: (context, _) {
+                        final isOpen = _sideMenuCtrl.value >= 0.5;
+                        return IconButton(
+                          icon: Icon(
+                            isWide && isOpen
+                                ? Icons.menu_open_rounded
+                                : Icons.menu_rounded,
+                            color: AppColors.textPrimary,
+                          ),
+                          tooltip: isWide
+                              ? (isOpen ? 'Collapse Menu' : 'Expand Menu')
+                              : 'Open Navigation Menu',
+                          onPressed: () {
+                            if (isWide) {
+                              _toggleSideMenu();
+                            } else {
+                              Scaffold.of(ctx).openDrawer();
+                            }
+                          },
+                        );
                       },
                     ),
                   ),
@@ -311,11 +342,18 @@ class _AppFrameState extends State<_AppFrame> {
                             color: AppColors.primaryDark,
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            widget.user.name,
-                            style: AppTypography.caption.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primaryDark,
+                          Flexible(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: isWide ? 180 : 110),
+                              child: Text(
+                                widget.user.name,
+                                style: AppTypography.caption.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.primaryDark,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
                         ],
@@ -368,95 +406,135 @@ class _AppFrameState extends State<_AppFrame> {
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
+      onHorizontalDragUpdate: (details) {
+        final delta = details.delta.dx / (_expandedWidth - _collapsedWidth);
+        _sideMenuCtrl.value = (_sideMenuCtrl.value + delta).clamp(0.0, 1.0);
+      },
       onHorizontalDragEnd: (details) {
         final v = details.primaryVelocity ?? 0;
-        if (v > 140 && !_isSideMenuOpen) {
-          setState(() => _isSideMenuOpen = true);
-        } else if (v < -140 && _isSideMenuOpen) {
-          setState(() => _isSideMenuOpen = false);
+        if (v > 220) {
+          _sideMenuCtrl.forward();
+        } else if (v < -220) {
+          _sideMenuCtrl.reverse();
+        } else if (_sideMenuCtrl.value >= 0.5) {
+          _sideMenuCtrl.forward();
+        } else {
+          _sideMenuCtrl.reverse();
         }
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        width: _isSideMenuOpen ? 248 : 72,
-        color: AppColors.surface,
-        child: Column(
-          children: [
-            // Slide / Expand Handle
-            InkWell(
-              onTap: () => setState(() => _isSideMenuOpen = !_isSideMenuOpen),
-              child: Container(
-                height: 44,
-                padding: EdgeInsets.symmetric(horizontal: _isSideMenuOpen ? 16 : 0),
-                decoration: const BoxDecoration(
-                  border: Border(bottom: BorderSide(color: AppColors.border)),
-                ),
-                child: Row(
-                  mainAxisAlignment:
-                      _isSideMenuOpen ? MainAxisAlignment.spaceBetween : MainAxisAlignment.center,
-                  children: [
-                    if (_isSideMenuOpen)
-                      Flexible(
-                        child: Text(
-                          isDoctor ? 'CLINICAL MENU' : 'PATIENT MENU',
-                          style: AppTypography.caption.copyWith(
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.6,
-                            color: AppColors.primaryDark,
+      child: AnimatedBuilder(
+        animation: _sideMenuCtrl,
+        builder: (context, _) {
+          final t = _sideMenuCtrl.value;
+          final currentWidth = _collapsedWidth + (_expandedWidth - _collapsedWidth) * t;
+          final labelOpacity = ((t - 0.15) / 0.85).clamp(0.0, 1.0);
+          final isOpen = t >= 0.5;
+
+          return Container(
+            width: currentWidth,
+            color: AppColors.surface,
+            child: ClipRect(
+              child: OverflowBox(
+                minWidth: currentWidth,
+                maxWidth: _expandedWidth,
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  width: _expandedWidth,
+                  child: Column(
+                    children: [
+                      // Slide / Expand Handle
+                      InkWell(
+                        onTap: _toggleSideMenu,
+                        child: Container(
+                          height: 44,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          decoration: const BoxDecoration(
+                            border: Border(bottom: BorderSide(color: AppColors.border)),
                           ),
-                          overflow: TextOverflow.ellipsis,
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 40,
+                                child: Align(
+                                  alignment: Alignment.center,
+                                  child: Icon(
+                                    isOpen ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+                                    size: 20,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Opacity(
+                                  opacity: labelOpacity,
+                                  child: Text(
+                                    isDoctor ? 'CLINICAL MENU' : 'PATIENT MENU',
+                                    style: AppTypography.caption.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.6,
+                                      color: AppColors.primaryDark,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    Icon(
-                      _isSideMenuOpen ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
-                      size: 20,
-                      color: AppColors.textSecondary,
-                    ),
-                  ],
+                      Expanded(
+                        child: ListView(
+                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                          children: [
+                            ...portalItems.map((item) => _sideNavItem(
+                                  icon: item.$1,
+                                  label: item.$2,
+                                  selected: widget.section == _AppSection.portal &&
+                                      widget.portalTabIndex == item.$3,
+                                  labelOpacity: labelOpacity,
+                                  isOpen: isOpen,
+                                  onTap: () => widget.onSelectPortalTab(item.$3),
+                                )),
+                            const Divider(height: 20),
+                            _sideNavItem(
+                              icon: Icons.menu_book_rounded,
+                              label: 'Knowledge Base',
+                              selected: widget.section == _AppSection.knowledgeBase,
+                              labelOpacity: labelOpacity,
+                              isOpen: isOpen,
+                              onTap: () => widget.onSelectSection(_AppSection.knowledgeBase),
+                            ),
+                            _sideNavItem(
+                              icon: Icons.manage_accounts_outlined,
+                              label: 'Profile & Settings',
+                              selected: widget.section == _AppSection.profile,
+                              labelOpacity: labelOpacity,
+                              isOpen: isOpen,
+                              onTap: () => widget.onSelectSection(_AppSection.profile),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: _sideNavItem(
+                          icon: Icons.logout_rounded,
+                          label: 'Sign Out',
+                          selected: false,
+                          isDestructive: true,
+                          labelOpacity: labelOpacity,
+                          isOpen: isOpen,
+                          onTap: widget.onLogout,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-                children: [
-                  ...portalItems.map((item) => _sideNavItem(
-                        icon: item.$1,
-                        label: item.$2,
-                        selected:
-                            widget.section == _AppSection.portal && widget.portalTabIndex == item.$3,
-                        onTap: () => widget.onSelectPortalTab(item.$3),
-                      )),
-                  const Divider(height: 20),
-                  _sideNavItem(
-                    icon: Icons.menu_book_rounded,
-                    label: 'Knowledge Base',
-                    selected: widget.section == _AppSection.knowledgeBase,
-                    onTap: () => widget.onSelectSection(_AppSection.knowledgeBase),
-                  ),
-                  _sideNavItem(
-                    icon: Icons.manage_accounts_outlined,
-                    label: 'Profile & Settings',
-                    selected: widget.section == _AppSection.profile,
-                    onTap: () => widget.onSelectSection(_AppSection.profile),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: _sideNavItem(
-                icon: Icons.logout_rounded,
-                label: 'Sign Out',
-                selected: false,
-                isDestructive: true,
-                onTap: widget.onLogout,
-              ),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -465,6 +543,8 @@ class _AppFrameState extends State<_AppFrame> {
     required IconData icon,
     required String label,
     required bool selected,
+    required double labelOpacity,
+    required bool isOpen,
     required VoidCallback onTap,
     bool isDestructive = false,
   }) {
@@ -478,18 +558,21 @@ class _AppFrameState extends State<_AppFrame> {
       child: Container(
         height: 46,
         margin: const EdgeInsets.only(bottom: 4),
-        padding: EdgeInsets.symmetric(horizontal: _isSideMenuOpen ? 12 : 0),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: selected ? AppColors.surfaceSecondary.withValues(alpha: 0.75) : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
-          mainAxisAlignment: _isSideMenuOpen ? MainAxisAlignment.start : MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 22, color: fg),
-            if (_isSideMenuOpen) ...[
-              const SizedBox(width: 12),
-              Expanded(
+            SizedBox(
+              width: 40,
+              child: Center(child: Icon(icon, size: 22, color: fg)),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Opacity(
+                opacity: labelOpacity,
                 child: Text(
                   label,
                   style: AppTypography.bodyMedium.copyWith(
@@ -501,13 +584,13 @@ class _AppFrameState extends State<_AppFrame> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-            ],
+            ),
           ],
         ),
       ),
     );
 
-    return _isSideMenuOpen ? tile : Tooltip(message: label, child: tile);
+    return isOpen ? tile : Tooltip(message: label, child: tile);
   }
 
   Widget _buildDrawer(BuildContext context, bool isDoctor) {
