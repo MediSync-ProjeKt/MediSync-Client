@@ -37,11 +37,13 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
 
   MedicalReport? _patientReport;
   String? _sharedScope; // 'appointment_share' | 'single_report'
+  String? _sharedAppointmentId;
   String? _sharedPatientName;
   List<MedicalReport> _sharedReports = [];
   Map<String, dynamic>? _sharedMedicalProfile;
   bool _isLoading = false;
   bool _isSavingNotes = false;
+  bool _isFinishingConsultation = false;
   List<Appointment> _doctorAppointments = [];
   List<Pairing> _pairedPatients = [];
 
@@ -203,6 +205,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
         setState(() {
           _isLoading = false;
           _sharedScope = scope;
+          _sharedAppointmentId = data['appointment_id']?.toString();
           _sharedPatientName = data['patient_name']?.toString();
           _sharedMedicalProfile = data['medical_profile'] != null
               ? Map<String, dynamic>.from(data['medical_profile'] as Map)
@@ -216,6 +219,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
         setState(() {
           _isLoading = false;
           _sharedScope = scope;
+          _sharedAppointmentId = null;
           _sharedPatientName = data['patient_name']?.toString();
           _sharedMedicalProfile = null;
           _sharedReports = [];
@@ -229,6 +233,7 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
     setState(() {
       _isLoading = false;
       _sharedScope = null;
+      _sharedAppointmentId = null;
       _sharedPatientName = null;
       _sharedMedicalProfile = null;
       _sharedReports = [];
@@ -265,6 +270,71 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
       _prescriptionCtrl.clear();
       _fetchReport();
     }
+  }
+
+  Future<void> _finishConsultation() async {
+    if (_isFinishingConsultation) return;
+    setState(() => _isFinishingConsultation = true);
+
+    if (_notesCtrl.text.trim().isNotEmpty && _patientReport != null) {
+      await _saveNotes();
+    }
+
+    // Refresh appointments to ensure we have the latest active appointment for this patient
+    final latest = await ApiService.getAppointmentsOrNull(doctorId: _activeDoctorId);
+    if (latest != null && mounted) {
+      setState(() => _doctorAppointments = latest);
+    }
+
+    final targetPatient = (_sharedPatientName ?? _patientReport?.patientName ?? '').trim().toLowerCase();
+    Appointment? targetAppt;
+
+    if (_sharedAppointmentId != null && _sharedAppointmentId!.isNotEmpty) {
+      for (final a in _doctorAppointments) {
+        if (a.id == _sharedAppointmentId && a.statusEnum.isActive) {
+          targetAppt = a;
+          break;
+        }
+      }
+    }
+    if (targetAppt == null && targetPatient.isNotEmpty) {
+      for (final a in _doctorAppointments) {
+        if (a.statusEnum.isActive && a.patientName.trim().toLowerCase() == targetPatient) {
+          targetAppt = a;
+          break;
+        }
+      }
+    }
+
+    if (targetAppt == null) {
+      if (mounted) {
+        setState(() => _isFinishingConsultation = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("No active scheduled appointment found to finish for this patient."),
+            backgroundColor: AppColors.warning,
+          ),
+        );
+      }
+      return;
+    }
+
+    final ok = await ApiService.updateAppointmentStatus(targetAppt.id, 'Completed');
+    if (ok) {
+      await _loadDoctorData();
+    }
+    if (!mounted) return;
+    setState(() => _isFinishingConsultation = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? "Consultation finished! Visit moved to Past Appointments."
+              : "Could not mark consultation as completed.",
+        ),
+        backgroundColor: ok ? AppColors.success : AppColors.critical,
+      ),
+    );
   }
 
   Future<void> _updateStatus(String apptId, String newStatus) async {
@@ -711,6 +781,22 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
                       child: Text(_isSavingNotes ? "Signing & Synchronizing..." : "Sign & Synchronize to Patient Vault"),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _isFinishingConsultation ? null : _finishConsultation,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.success,
+                      side: const BorderSide(color: AppColors.successBorder),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    icon: const Icon(Icons.task_alt_rounded, size: 18),
+                    label: Center(
+                      child: Text(
+                        _isFinishingConsultation ? "Finishing Consultation..." : "Finish Consultation",
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
                   const Divider(height: 32),
                   const Text("Clinical Consultation Audit Trail", style: AppTypography.sectionHeader),
                   const SizedBox(height: 10),
@@ -859,12 +945,54 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
               textAlign: TextAlign.center,
             ),
           )
-        else
-          ResponsiveTwoColumnGrid(
-            children: ([
+        else ...[
+          () {
+            final activeQueue = [
               ..._doctorAppointments.where((a) => a.status == 'Cancellation Requested'),
-              ..._doctorAppointments.where((a) => a.status != 'Cancellation Requested'),
-            ]).map((a) {
+              ..._doctorAppointments.where((a) => a.status != 'Cancellation Requested' && a.statusEnum.isActive),
+            ];
+            final pastQueue = _doctorAppointments.where((a) => !a.statusEnum.isActive).toList();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (activeQueue.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      "Active & Upcoming (${activeQueue.length})",
+                      style: AppTypography.sectionHeader,
+                    ),
+                  ),
+                  ResponsiveTwoColumnGrid(
+                    children: activeQueue.map(_buildDoctorAppointmentCard).toList(),
+                  ),
+                ] else
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 14),
+                    child: Text("No active upcoming appointments.", style: AppTypography.bodySmall),
+                  ),
+                if (pastQueue.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      "Past Appointments (${pastQueue.length})",
+                      style: AppTypography.sectionHeader.copyWith(color: AppColors.textSecondary),
+                    ),
+                  ),
+                  ResponsiveTwoColumnGrid(
+                    children: pastQueue.map(_buildDoctorAppointmentCard).toList(),
+                  ),
+                ],
+              ],
+            );
+          }(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDoctorAppointmentCard(Appointment a) {
             final isCancelReq = a.status == 'Cancellation Requested';
             final isCancelled = a.status == 'Cancelled';
             return Container(
@@ -996,10 +1124,6 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
             ],
           ),
         );
-      }).toList(),
-          ),
-      ],
-    );
   }
 
   // ------------------ Tab 3: Manage Schedule & Availability ------------------

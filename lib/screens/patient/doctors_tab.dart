@@ -582,113 +582,53 @@ extension _PatientDoctorsTab on _PatientPortalScreenState {
                       ],
                     ),
                   )
-                else
-                  ResponsiveTwoColumnGrid(
-                    children: _appointments.map((a) => Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceSubtle,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.border),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(a.doctorName, style: AppTypography.bodyMedium),
-                                  const SizedBox(height: 2),
-                                  Text("${a.doctorSpecialty} • ${a.date} at ${a.time}", style: AppTypography.bodySmall),
-                                  if (a.reason.isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 4),
-                                      child: Text("Reason: ${a.reason}", style: AppTypography.caption),
-                                    ),
-                                  if (a.reportToken != null && a.reportToken!.isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 4),
-                                      child: Text("Linked Chart Pass: ${a.reportToken}", style: AppTypography.caption.copyWith(color: AppColors.primary)),
-                                    ),
-                                  if (a.statusEnum.isActive)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: OutlinedButton.icon(
-                                        style: OutlinedButton.styleFrom(
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                        ),
-                                        icon: const Icon(Icons.qr_code_2_rounded, size: 15),
-                                        label: const Text("Share Medical Data with Doctor", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                                        onPressed: () async {
-                                          final res = await ApiService.createAppointmentShareToken(a.id);
-                                          if (!mounted) return;
-                                          if (!res.isOk || res.data == null) {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                content: Text(res.error ?? "Unable to generate share pass"),
-                                                backgroundColor: AppColors.critical,
-                                              ),
-                                            );
-                                            return;
-                                          }
-                                          final token = res.data!['share_token']?.toString() ?? '';
-                                          final payload = res.data!['qr_payload']?.toString() ?? token;
-                                          await showShareQrDialog(
-                                            context,
-                                            title: "Share Medical Data",
-                                            subtitle: "Valid for 15 minutes • Only ${a.doctorName} can scan this pass",
-                                            qrPayload: payload,
-                                            shareToken: token,
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                ],
+                else ...[
+                  () {
+                    final activeAppts = _appointments.where((a) => a.statusEnum.isActive).toList();
+                    final pastAppts = _appointments.where((a) => !a.statusEnum.isActive).toList();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (activeAppts.isNotEmpty) ...[
+                          Text(
+                            "Upcoming & Active (${activeAppts.length})",
+                            style: AppTypography.sectionHeader,
+                          ),
+                          const SizedBox(height: 10),
+                          ResponsiveTwoColumnGrid(
+                            children: activeAppts.map((a) => _buildPatientAppointmentCard(a, isPast: false)).toList(),
+                          ),
+                        ] else
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 12),
+                            child: Text("No upcoming appointments.", style: AppTypography.bodySmall),
+                          ),
+                        if (pastAppts.isNotEmpty) ...[
+                          const Divider(height: 28),
+                          Row(
+                            children: [
+                              const Icon(Icons.history_rounded, size: 18, color: AppColors.primaryDark),
+                              const SizedBox(width: 6),
+                              Text(
+                                "Past Appointments (${pastAppts.length})",
+                                style: AppTypography.sectionHeader,
                               ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                  decoration: BoxDecoration(
-                                    color: a.status == 'Cancelled'
-                                        ? AppColors.criticalLight
-                                        : (a.status == 'Cancellation Requested' ? AppColors.warningLight : AppColors.surfaceSecondary),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    a.status,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 11,
-                                      color: a.status == 'Cancelled'
-                                          ? AppColors.critical
-                                          : (a.status == 'Cancellation Requested' ? AppColors.warning : AppColors.primaryDark),
-                                    ),
-                                  ),
-                                ),
-                                if (a.status != 'Cancelled' && a.status != 'Completed' && a.status != 'Cancellation Requested') ...[
-                                  const SizedBox(height: 6),
-                                  TextButton(
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      foregroundColor: AppColors.critical,
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    ),
-                                    onPressed: () => _requestCancellation(a),
-                                    child: const Text("Request Cancel", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ],
-                        ),
-                      )).toList(),
-                  ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            "Tap a completed visit to view all reviewed documents, remarks, and prescriptions in one folder.",
+                            style: AppTypography.caption,
+                          ),
+                          const SizedBox(height: 10),
+                          ResponsiveTwoColumnGrid(
+                            children: pastAppts.map((a) => _buildPatientAppointmentCard(a, isPast: true)).toList(),
+                          ),
+                        ],
+                      ],
+                    );
+                  }(),
+                ],
               ],
             ),
           ),
@@ -741,4 +681,142 @@ extension _PatientDoctorsTab on _PatientPortalScreenState {
     );
   }
 
+  Widget _buildPatientAppointmentCard(Appointment a, {required bool isPast}) {
+    final card = Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(a.doctorName, style: AppTypography.bodyMedium),
+                const SizedBox(height: 2),
+                Text("${a.doctorSpecialty} • ${a.date} at ${a.time}", style: AppTypography.bodySmall),
+                if (a.reason.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text("Reason: ${a.reason}", style: AppTypography.caption),
+                  ),
+                if (!isPast && a.statusEnum.isActive)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 15),
+                      label: const Text("Share Medical Data with Doctor", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                      onPressed: () async {
+                        final res = await ApiService.createAppointmentShareToken(a.id);
+                        if (!mounted) return;
+                        if (!res.isOk || res.data == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(res.error ?? "Unable to generate share pass"),
+                              backgroundColor: AppColors.critical,
+                            ),
+                          );
+                          return;
+                        }
+                        final token = res.data!['share_token']?.toString() ?? '';
+                        final payload = res.data!['qr_payload']?.toString() ?? token;
+                        await showShareQrDialog(
+                          context,
+                          title: "Share Medical Data",
+                          subtitle: "Valid for 15 minutes • Only ${a.doctorName} can scan this pass",
+                          qrPayload: payload,
+                          shareToken: token,
+                        );
+                      },
+                    ),
+                  ),
+                if (isPast)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.folder_special_outlined, size: 14, color: AppColors.primary),
+                        const SizedBox(width: 4),
+                        Text(
+                          "Open Visit Folder & Rx Summary",
+                          style: AppTypography.caption.copyWith(
+                            color: AppColors.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: a.status == 'Cancelled'
+                      ? AppColors.criticalLight
+                      : (a.status == 'Cancellation Requested'
+                          ? AppColors.warningLight
+                          : (a.status == 'Completed' ? AppColors.successLight : AppColors.surfaceSecondary)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  a.status,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11,
+                    color: a.status == 'Cancelled'
+                        ? AppColors.critical
+                        : (a.status == 'Cancellation Requested'
+                            ? AppColors.warning
+                            : (a.status == 'Completed' ? AppColors.success : AppColors.primaryDark)),
+                  ),
+                ),
+              ),
+              if (!isPast && a.status != 'Cancelled' && a.status != 'Completed' && a.status != 'Cancellation Requested') ...[
+                const SizedBox(height: 6),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: AppColors.critical,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  ),
+                  onPressed: () => _requestCancellation(a),
+                  child: const Text("Request Cancel", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (!isPast) return card;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => VisitSummaryScreen(
+              appointment: a,
+              vaultReports: _vaultReports,
+            ),
+          ),
+        );
+      },
+      child: card,
+    );
+  }
 }
