@@ -180,7 +180,10 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
 
   Future<void> _refreshVaultReportsSilent() async {
     if (!_isAppForeground) return;
-    final res = await ApiService.getReportsResult(patientUid: _activeUid);
+    final res = await ApiService.getReportsResult(
+      patientUid: _activeUid,
+      patientName: _patientNameCtrl.text.trim(),
+    );
     if (!mounted || !res.isOk || res.data == null) return;
 
     final updated = List<MedicalReport>.from(_vaultReports);
@@ -283,7 +286,10 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with WidgetsB
     final uid = _activeUid;
 
     final localReports = await LocalVaultStorage.loadReports(uid);
-    final remoteReportsRes = await ApiService.getReportsResult(patientUid: uid);
+    final remoteReportsRes = await ApiService.getReportsResult(
+      patientUid: uid,
+      patientName: patient,
+    );
     final mergedReports = List<MedicalReport>.from(localReports);
     if (remoteReportsRes.isOk && remoteReportsRes.data != null) {
       bool changed = false;

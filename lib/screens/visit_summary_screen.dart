@@ -38,7 +38,10 @@ class _VisitSummaryScreenState extends State<VisitSummaryScreen> {
     final uid = ApiService.currentUser?.uid;
     if (uid == null || uid.isEmpty) return;
     setState(() => _isRefreshing = true);
-    final res = await ApiService.getReportsResult(patientUid: uid);
+    final res = await ApiService.getReportsResult(
+      patientUid: uid,
+      patientName: widget.appointment.patientName,
+    );
     if (!mounted) return;
     if (res.isOk && res.data != null) {
       final merged = List<MedicalReport>.from(_reports);
@@ -66,21 +69,9 @@ class _VisitSummaryScreenState extends State<VisitSummaryScreen> {
     }
   }
 
-  bool _matchesDoctor(String noteDoctorName, String apptDoctorName) {
-    final a = noteDoctorName.trim().toLowerCase().replaceFirst(RegExp(r'^dr\.?\s*'), '');
-    final b = apptDoctorName.trim().toLowerCase().replaceFirst(RegExp(r'^dr\.?\s*'), '');
-    if (a.isEmpty || b.isEmpty) return false;
-    return a == b || a.contains(b) || b.contains(a);
-  }
-
   bool _noteBelongsToThisVisit(DoctorNote n) {
-    if (n.appointmentId.isNotEmpty) {
-      return n.appointmentId == widget.appointment.id;
-    }
-    // Legacy notes without appointmentId: scope to same doctor AND same visit date
-    final noteDate = n.createdAt.split('T').first;
-    return _matchesDoctor(n.doctorName, widget.appointment.doctorName) &&
-        noteDate == widget.appointment.date;
+    return n.appointmentId.isNotEmpty &&
+        n.appointmentId == widget.appointment.id;
   }
 
   @override

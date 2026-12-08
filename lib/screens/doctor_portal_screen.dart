@@ -252,6 +252,12 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
 
     String? apptId = _sharedAppointmentId;
     if (apptId == null || apptId.isEmpty) {
+      if (_doctorAppointments.isEmpty) {
+        final fetched = await ApiService.getAppointmentsOrNull(doctorId: _activeDoctorId);
+        if (fetched != null && mounted) {
+          _doctorAppointments = fetched;
+        }
+      }
       final targetPatient = (_sharedPatientName ?? _patientReport?.patientName ?? '').trim().toLowerCase();
       if (targetPatient.isNotEmpty) {
         for (final a in _doctorAppointments) {
@@ -264,8 +270,9 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
     }
 
     setState(() => _isSavingNotes = true);
+    final currentReport = _patientReport!;
     final success = await ApiService.addDoctorNotes(
-      _patientReport!.id,
+      currentReport.id,
       _docNameCtrl.text.trim(),
       _notesCtrl.text.trim(),
       prescription: _prescriptionCtrl.text.trim(),
@@ -282,7 +289,18 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> with WidgetsBin
       );
       _notesCtrl.clear();
       _prescriptionCtrl.clear();
-      _fetchReport();
+      final refreshed = await ApiService.getReportByToken(
+        currentReport.token.isNotEmpty ? currentReport.token : currentReport.id,
+      );
+      if (refreshed != null && mounted) {
+        setState(() {
+          _patientReport = refreshed;
+          final idx = _sharedReports.indexWhere((r) => r.id == refreshed.id);
+          if (idx != -1) {
+            _sharedReports[idx] = refreshed;
+          }
+        });
+      }
     }
   }
 
