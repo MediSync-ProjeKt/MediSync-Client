@@ -13,12 +13,21 @@ import '../shared/widgets/app_card.dart';
 import '../shared/widgets/health_trend_chart.dart';
 import 'report_detail_screen.dart';
 
+enum _ChatActionType { none, selectDoctor, selectDate, selectSlot, selectCancelAppointment }
+
 class _ChatEntry {
   final String role;
   final String content;
   final List<String> parametersCited;
   final Map<String, dynamic>? recommendedDoctor;
   final String? sourceEngine;
+  final _ChatActionType actionType;
+  final List<Doctor> doctorOptions;
+  final Doctor? pendingDoctor;
+  final List<String> dateOptions;
+  final String? pendingDate;
+  final List<Map<String, dynamic>> slotOptions;
+  final List<Appointment> appointmentOptions;
 
   _ChatEntry({
     required this.role,
@@ -26,6 +35,13 @@ class _ChatEntry {
     this.parametersCited = const [],
     this.recommendedDoctor,
     this.sourceEngine,
+    this.actionType = _ChatActionType.none,
+    this.doctorOptions = const [],
+    this.pendingDoctor,
+    this.dateOptions = const [],
+    this.pendingDate,
+    this.slotOptions = const [],
+    this.appointmentOptions = const [],
   });
 }
 
@@ -718,15 +734,333 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
     await _loadDoctorSlots(bookedDoctorId, bookedDate);
   }
 
+  // Conversational Appointment Booking & Cancellation State
+  String _chatFlowMode = 'none'; // 'none', 'booking_doctor', 'booking_date', 'booking_slot', 'cancelling'
+  Doctor? _chatSelectedDoctor;
+  String? _chatSelectedDate;
+  List<Map<String, dynamic>> _chatAvailableSlots = [];
+
+  bool _isBookingIntent(String lower) {
+    final hasBookVerb = lower.contains('book') || lower.contains('schedule') || lower.contains('make an appointment') || lower.contains('reserve');
+    final hasApptNoun = lower.contains('appointment') || lower.contains('visit') || lower.contains('consultation') || lower.contains('doctor');
+    return hasBookVerb && hasApptNoun && !lower.contains('cancel');
+  }
+
+  bool _isCancelIntent(String lower) {
+    return lower.contains('cancel') && (lower.contains('appointment') || lower.contains('visit') || lower.contains('booking') || lower.contains('my '));
+  }
+
+  List<String> _upcomingDatesForDoctor(Doctor doc) {
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final dates = <String>[];
+    final now = DateTime.now();
+    for (int i = 0; i < 21 && dates.length < 5; i++) {
+      final d = now.add(Duration(days: i));
+      final wd = weekdays[d.weekday - 1];
+      final iso = "${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}";
+      if (doc.availableDays.contains(wd) && !doc.offDates.contains(iso)) {
+        dates.add(iso);
+      }
+    }
+    if (dates.isEmpty) {
+      dates.add("${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}");
+    }
+    return dates;
+  }
+
+  Future<void> _startChatBookingFlow({Doctor? preselectedDoctor}) async {
+    await _refreshDoctorsList();
+    if (!mounted) return;
+    if (preselectedDoctor != null) {
+      await _selectChatDoctor(preselectedDoctor, echoUser: false);
+      return;
+    }
+    setState(() {
+      _chatFlowMode = 'booking_doctor';
+      _chatSelectedDoctor = null;
+      _chatSelectedDate = null;
+      _chatHistory.add(_ChatEntry(
+        role: "assistant",
+        content: "Of course! Which doctor would you like to visit? Please select a specialist below (or type their name/specialty):",
+        sourceEngine: "MediSync Appointment Concierge",
+        actionType: _ChatActionType.selectDoctor,
+        doctorOptions: List.from(_doctors),
+      ));
+    });
+  }
+
+  Future<void> _selectChatDoctor(Doctor doc, {bool echoUser = true}) async {
+    if (echoUser) {
+      setState(() => _chatHistory.add(_ChatEntry(role: "user", content: "${doc.name} (${doc.specialty})")));
+    }
+    final dates = _upcomingDatesForDoctor(doc);
+    setState(() {
+      _chatFlowMode = 'booking_date';
+      _chatSelectedDoctor = doc;
+      _chatSelectedDate = null;
+      _chatHistory.add(_ChatEntry(
+        role: "assistant",
+        content: "Got it — ${doc.name} (${doc.specialty}). Which date would you like to book?",
+        sourceEngine: "MediSync Appointment Concierge",
+        actionType: _ChatActionType.selectDate,
+        pendingDoctor: doc,
+        dateOptions: dates,
+      ));
+    });
+  }
+
+  Future<void> _selectChatDate(String dateIso, {bool echoUser = true}) async {
+    final doc = _chatSelectedDoctor;
+    if (doc == null) return;
+    if (echoUser) {
+      setState(() => _chatHistory.add(_ChatEntry(role: "user", content: dateIso)));
+    }
+
+    // Enforce 1 active appointment per patient/doctor/day
+    final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+    if (mounted && appts != null) {
+      setState(() => _appointments = appts);
+    }
+    final hasSameDayActive = _appointments.any((a) =>
+        a.doctorId == doc.id && a.date == dateIso && a.status != 'Cancelled');
+    if (hasSameDayActive) {
+      if (!mounted) return;
+      setState(() {
+        _chatFlowMode = 'booking_date';
+        _chatHistory.add(_ChatEntry(
+          role: "assistant",
+          content: "You already have an active appointment with ${doc.name} on $dateIso. Only one active appointment per doctor per day is allowed. Please choose another date:",
+          sourceEngine: "MediSync Appointment Concierge",
+          actionType: _ChatActionType.selectDate,
+          pendingDoctor: doc,
+          dateOptions: _upcomingDatesForDoctor(doc),
+        ));
+      });
+      return;
+    }
+
+    setState(() => _isChatLoading = true);
+    final res = await ApiService.getDoctorSlots(doc.id, dateIso);
+    if (!mounted) return;
+    setState(() => _isChatLoading = false);
+
+    final avail = res?['available'] == true;
+    final slots = (res?['slots'] as List<dynamic>? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+
+    if (!avail || slots.where((s) => s['available'] == true).isEmpty) {
+      setState(() {
+        _chatFlowMode = 'booking_date';
+        _chatHistory.add(_ChatEntry(
+          role: "assistant",
+          content: "${res?['reason'] ?? 'No available slots'} on $dateIso. Please pick another date:",
+          sourceEngine: "MediSync Appointment Concierge",
+          actionType: _ChatActionType.selectDate,
+          pendingDoctor: doc,
+          dateOptions: _upcomingDatesForDoctor(doc),
+        ));
+      });
+      return;
+    }
+
+    setState(() {
+      _chatFlowMode = 'booking_slot';
+      _chatSelectedDate = dateIso;
+      _chatAvailableSlots = slots;
+      _chatHistory.add(_ChatEntry(
+        role: "assistant",
+        content: "Here are the available time slots for ${doc.name} on $dateIso. Tap a slot to confirm your booking:",
+        sourceEngine: "MediSync Appointment Concierge",
+        actionType: _ChatActionType.selectSlot,
+        pendingDoctor: doc,
+        pendingDate: dateIso,
+        slotOptions: slots,
+      ));
+    });
+  }
+
+  Future<void> _selectChatSlot(String timeSlot, {bool echoUser = true}) async {
+    final doc = _chatSelectedDoctor;
+    final dateIso = _chatSelectedDate;
+    if (doc == null || dateIso == null) return;
+    if (echoUser) {
+      setState(() => _chatHistory.add(_ChatEntry(role: "user", content: timeSlot)));
+    }
+    setState(() => _isChatLoading = true);
+
+    final res = await ApiService.bookAppointment(
+      patientName: _patientNameCtrl.text.trim(),
+      patientPhone: _phoneCtrl.text.trim(),
+      doctorId: doc.id,
+      date: dateIso,
+      time: timeSlot,
+      reason: _reasonCtrl.text.trim().isNotEmpty ? _reasonCtrl.text.trim() : "Scheduled via MediSync AI Assistant",
+      hospitalId: _pairedHospital?.id,
+      reportToken: _tokenCtrl.text.trim().isNotEmpty ? _tokenCtrl.text.trim() : null,
+    );
+
+    final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+    if (!mounted) return;
+    setState(() {
+      _isChatLoading = false;
+      if (appts != null) _appointments = appts;
+    });
+
+    if (res['success'] == true) {
+      setState(() {
+        _chatFlowMode = 'none';
+        _chatSelectedDoctor = null;
+        _chatSelectedDate = null;
+        _chatHistory.add(_ChatEntry(
+          role: "assistant",
+          content: "Your appointment with ${doc.name} (${doc.specialty}) on $dateIso at $timeSlot has been scheduled! You can view it anytime in the Doctors menu.",
+          sourceEngine: "MediSync Appointment Concierge",
+        ));
+      });
+    } else {
+      final err = res['detail']?.toString() ?? "That slot is no longer available.";
+      final refreshed = await ApiService.getDoctorSlots(doc.id, dateIso);
+      final newSlots = (refreshed?['slots'] as List<dynamic>? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _chatAvailableSlots = newSlots;
+        _chatHistory.add(_ChatEntry(
+          role: "assistant",
+          content: "$err Please select another slot:",
+          sourceEngine: "MediSync Appointment Concierge",
+          actionType: _ChatActionType.selectSlot,
+          pendingDoctor: doc,
+          pendingDate: dateIso,
+          slotOptions: newSlots,
+        ));
+      });
+    }
+  }
+
+  Future<void> _startChatCancelFlow() async {
+    setState(() => _isChatLoading = true);
+    final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+    if (!mounted) return;
+    setState(() {
+      _isChatLoading = false;
+      if (appts != null) _appointments = appts;
+    });
+
+    final cancellable = _appointments
+        .where((a) => a.status != 'Cancelled' && a.status != 'Completed' && a.status != 'Cancellation Requested')
+        .toList();
+
+    if (cancellable.isEmpty) {
+      setState(() {
+        _chatFlowMode = 'none';
+        _chatHistory.add(_ChatEntry(
+          role: "assistant",
+          content: "You have no active scheduled appointments eligible for cancellation right now.",
+          sourceEngine: "MediSync Appointment Concierge",
+        ));
+      });
+      return;
+    }
+
+    setState(() {
+      _chatFlowMode = 'cancelling';
+      _chatHistory.add(_ChatEntry(
+        role: "assistant",
+        content: "Here are your scheduled appointments. Please select the appointment you wish to request cancellation for:",
+        sourceEngine: "MediSync Appointment Concierge",
+        actionType: _ChatActionType.selectCancelAppointment,
+        appointmentOptions: cancellable,
+      ));
+    });
+  }
+
+  Future<void> _selectChatCancelAppointment(Appointment appt, {bool echoUser = true}) async {
+    if (echoUser) {
+      setState(() => _chatHistory.add(_ChatEntry(role: "user", content: "Cancel: ${appt.doctorName} on ${appt.date} at ${appt.time}")));
+    }
+    setState(() => _isChatLoading = true);
+    final ok = await ApiService.updateAppointmentStatus(appt.id, "Cancellation Requested");
+    final appts = await ApiService.getAppointmentsOrNull(patientName: _patientNameCtrl.text.trim());
+    if (!mounted) return;
+    setState(() {
+      _isChatLoading = false;
+      _chatFlowMode = 'none';
+      if (appts != null) _appointments = appts;
+      _chatHistory.add(_ChatEntry(
+        role: "assistant",
+        content: ok
+            ? "Your cancellation request for ${appt.doctorName} on ${appt.date} at ${appt.time} has been made. The doctor has been notified to review and confirm it."
+            : "Sorry, I couldn't submit the cancellation request right now. Please try again from the Doctors menu.",
+        sourceEngine: "MediSync Appointment Concierge",
+      ));
+    });
+  }
+
   Future<void> _sendChatMessage(String text) async {
     if (text.trim().isEmpty) return;
     final userMsg = text.trim();
+    final lower = userMsg.toLowerCase();
     _chatMsgCtrl.clear();
 
     setState(() {
       _chatHistory.add(_ChatEntry(role: "user", content: userMsg));
-      _isChatLoading = true;
     });
+
+    // 1. Handle active conversational booking/cancellation flow replies
+    if (_chatFlowMode == 'booking_doctor') {
+      final matched = _doctors.where((d) =>
+          d.name.toLowerCase().contains(lower) ||
+          d.specialty.toLowerCase().contains(lower)).toList();
+      if (matched.isNotEmpty) {
+        await _selectChatDoctor(matched.first, echoUser: false);
+        return;
+      }
+    } else if (_chatFlowMode == 'booking_date') {
+      final dateMatch = RegExp(r'\d{4}-\d{2}-\d{2}').firstMatch(userMsg);
+      if (dateMatch != null) {
+        await _selectChatDate(dateMatch.group(0)!, echoUser: false);
+        return;
+      }
+    } else if (_chatFlowMode == 'booking_slot') {
+      final matchedSlot = _chatAvailableSlots.where((s) =>
+          s['available'] == true &&
+          s['time'].toString().toLowerCase() == lower).toList();
+      if (matchedSlot.isNotEmpty) {
+        await _selectChatSlot(matchedSlot.first['time'].toString(), echoUser: false);
+        return;
+      }
+    } else if (_chatFlowMode == 'cancelling') {
+      final cancellable = _appointments
+          .where((a) => a.status != 'Cancelled' && a.status != 'Completed' && a.status != 'Cancellation Requested')
+          .toList();
+      final matchedAppt = cancellable.where((a) =>
+          a.doctorName.toLowerCase().contains(lower) ||
+          a.date.contains(lower)).toList();
+      if (matchedAppt.isNotEmpty) {
+        await _selectChatCancelAppointment(matchedAppt.first, echoUser: false);
+        return;
+      }
+    }
+
+    // 2. Detect new booking or cancellation intent
+    if (_isCancelIntent(lower)) {
+      await _startChatCancelFlow();
+      return;
+    }
+    if (_isBookingIntent(lower)) {
+      final mentionedDoc = _doctors.where((d) =>
+          lower.contains(d.name.toLowerCase()) ||
+          lower.contains(d.specialty.toLowerCase())).toList();
+      await _startChatBookingFlow(preselectedDoctor: mentionedDoc.isNotEmpty ? mentionedDoc.first : null);
+      return;
+    }
+
+    // 3. Otherwise reset flow mode and query RAG Chatbot
+    _chatFlowMode = 'none';
+    setState(() => _isChatLoading = true);
 
     // If grounding in an on-device report, append parameter/summary context text only (never raw file)
     String queryForRag = userMsg;
@@ -1550,6 +1884,8 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    _promptChip("Book an Appointment", "I want to book an appointment"),
+                    _promptChip("Cancel an Appointment", "I wish to cancel my appointment"),
                     _promptChip("Full Report Summary", "Summarize my entire medical report including all values and remarks."),
                     _promptChip("High & Low Values", "Which values in my report are high, low, or out of range and what do they mean?"),
                     _promptChip("Normal Values", "Which values in my report are normal and within reference range?"),
@@ -1616,6 +1952,102 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
                                         ),
                                       ))
                                   .toList(),
+                            ),
+                          ],
+                          if (!isUser && m.actionType == _ChatActionType.selectDoctor) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: m.doctorOptions.map((doc) {
+                                return ActionChip(
+                                  avatar: const Icon(Icons.medical_services_outlined, size: 15, color: AppColors.primaryDark),
+                                  label: Text("${doc.name} • ${doc.specialty}"),
+                                  backgroundColor: AppColors.surfaceSubtle,
+                                  side: const BorderSide(color: AppColors.border),
+                                  onPressed: () => _selectChatDoctor(doc),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                          if (!isUser && m.actionType == _ChatActionType.selectDate) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                ...m.dateOptions.map((d) => ActionChip(
+                                      avatar: const Icon(Icons.calendar_today, size: 14, color: AppColors.primaryDark),
+                                      label: Text(d),
+                                      backgroundColor: AppColors.surfaceSubtle,
+                                      side: const BorderSide(color: AppColors.border),
+                                      onPressed: () => _selectChatDate(d),
+                                    )),
+                                ActionChip(
+                                  avatar: const Icon(Icons.date_range_rounded, size: 15, color: AppColors.primary),
+                                  label: const Text("Pick Custom Date"),
+                                  backgroundColor: AppColors.surfaceSecondary,
+                                  side: const BorderSide(color: AppColors.primary),
+                                  onPressed: () async {
+                                    final now = DateTime.now();
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: now,
+                                      firstDate: now,
+                                      lastDate: now.add(const Duration(days: 90)),
+                                    );
+                                    if (picked != null && mounted) {
+                                      final iso = "${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}";
+                                      await _selectChatDate(iso);
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (!isUser && m.actionType == _ChatActionType.selectSlot) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: m.slotOptions.map((slot) {
+                                final time = slot['time'].toString();
+                                final isAvail = slot['available'] == true;
+                                return ActionChip(
+                                  label: Text(isAvail ? time : "$time (Booked)"),
+                                  backgroundColor: isAvail ? AppColors.surfaceSecondary : AppColors.surfaceSubtle,
+                                  side: BorderSide(color: isAvail ? AppColors.primary : AppColors.border),
+                                  labelStyle: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: isAvail ? AppColors.primaryDark : AppColors.textTertiary,
+                                    decoration: isAvail ? null : TextDecoration.lineThrough,
+                                  ),
+                                  onPressed: isAvail ? () => _selectChatSlot(time) : null,
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                          if (!isUser && m.actionType == _ChatActionType.selectCancelAppointment) ...[
+                            const SizedBox(height: 12),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: m.appointmentOptions.map((appt) {
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      alignment: Alignment.centerLeft,
+                                      foregroundColor: AppColors.critical,
+                                      side: const BorderSide(color: AppColors.criticalBorder),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                    ),
+                                    icon: const Icon(Icons.cancel_outlined, size: 16),
+                                    label: Text("${appt.doctorName} (${appt.doctorSpecialty}) • ${appt.date} at ${appt.time}"),
+                                    onPressed: () => _selectChatCancelAppointment(appt),
+                                  ),
+                                );
+                              }).toList(),
                             ),
                           ],
                           if (!isUser && m.recommendedDoctor != null) ...[
@@ -1703,6 +2135,8 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
+                _promptChip("📅 Book Appointment", "I want to book an appointment"),
+                _promptChip("❌ Cancel Appointment", "I wish to cancel my appointment"),
                 _promptChip("📋 Full Summary", "Summarize my entire medical report including all values and remarks."),
                 const SizedBox(width: 8),
                 _promptChip("🔴 High & Low Values", "Which values in my report are high or low and what do they mean?"),

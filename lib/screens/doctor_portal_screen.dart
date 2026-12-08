@@ -251,6 +251,8 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final cancelReqCount = _doctorAppointments.where((a) => a.status == 'Cancellation Requested').length;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       body: IndexedStack(
@@ -271,10 +273,19 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
         unselectedItemColor: AppColors.textSecondary,
         backgroundColor: AppColors.surface,
         type: BottomNavigationBarType.fixed,
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.qr_code_scanner_outlined), label: "Receive Data"),
-          BottomNavigationBarItem(icon: Icon(Icons.event_note_outlined), label: "Appointments"),
-          BottomNavigationBarItem(icon: Icon(Icons.calendar_month_outlined), label: "Schedule"),
+        items: [
+          const BottomNavigationBarItem(icon: Icon(Icons.qr_code_scanner_outlined), label: "Receive Data"),
+          BottomNavigationBarItem(
+            icon: cancelReqCount > 0
+                ? Badge(
+                    label: Text("$cancelReqCount"),
+                    backgroundColor: AppColors.critical,
+                    child: const Icon(Icons.event_note_outlined),
+                  )
+                : const Icon(Icons.event_note_outlined),
+            label: "Appointments",
+          ),
+          const BottomNavigationBarItem(icon: Icon(Icons.calendar_month_outlined), label: "Schedule"),
         ],
       ),
     );
@@ -557,6 +568,28 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
             ],
           ),
         ),
+        if (_doctorAppointments.isNotEmpty && _doctorAppointments.any((a) => a.status == 'Cancellation Requested'))
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.warningLight,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.warning, width: 1.5),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.notification_important_rounded, color: AppColors.warning, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    "Action Required: ${_doctorAppointments.where((a) => a.status == 'Cancellation Requested').length} patient cancellation request(s) need your review.",
+                    style: AppTypography.bodySmall.copyWith(color: AppColors.warning, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (_doctorAppointments.isEmpty)
           AppCard(
             variant: CardVariant.standard,
@@ -568,14 +601,53 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
             ),
           )
         else
-          ..._doctorAppointments.map((a) {
-            return AppCard(
-          variant: CardVariant.standard,
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(16),
-          child: Column(
+          ...([
+            ..._doctorAppointments.where((a) => a.status == 'Cancellation Requested'),
+            ..._doctorAppointments.where((a) => a.status != 'Cancellation Requested'),
+          ]).map((a) {
+            final isCancelReq = a.status == 'Cancellation Requested';
+            final isCancelled = a.status == 'Cancelled';
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: isCancelReq
+                    ? AppColors.warningLight.withValues(alpha: 0.45)
+                    : (isCancelled ? AppColors.surfaceSubtle : AppColors.surface),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: isCancelReq ? AppColors.warning : AppColors.border,
+                  width: isCancelReq ? 1.8 : 1,
+                ),
+                boxShadow: const [AppColors.subtleShadow],
+              ),
+              child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (isCancelReq) ...[
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.criticalLight,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.criticalBorder),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.critical),
+                      SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          "PATIENT REQUESTED CANCELLATION — ACTION REQUIRED",
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.critical),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -583,10 +655,21 @@ class _DoctorPortalScreenState extends State<DoctorPortalScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
-                      color: AppColors.surfaceSecondary,
+                      color: isCancelReq
+                          ? AppColors.warningLight
+                          : (isCancelled ? AppColors.criticalLight : AppColors.surfaceSecondary),
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(a.status, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.primaryDark)),
+                    child: Text(
+                      a.status,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11,
+                        color: isCancelReq
+                            ? AppColors.warning
+                            : (isCancelled ? AppColors.critical : AppColors.primaryDark),
+                      ),
+                    ),
                   ),
                 ],
               ),
